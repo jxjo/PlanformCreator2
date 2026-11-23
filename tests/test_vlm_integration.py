@@ -1,9 +1,7 @@
 """
-End-to-end integration test for T2 VLM polar generation against a real template wing.
-
-Marked slow because it drives real NeuralFoil airfoil polar generation (T2's Re-grid
-bootstrap + per-section grids) rather than using lightweight stubs like the rest of
-the test_vlm suite.
+End-to-end integration tests for VLM wing polar generation (T1 and T2) against a real
+template wing - these prove the whole system works together, complementing the
+API-focused and internals-focused test files.
 """
 
 import tempfile
@@ -12,34 +10,58 @@ from pathlib import Path
 
 import pytest
 
-from airfoileditor.model.polar_set import Polar_Definition
-from planformcreator2.model.wing import Wing
 from planformcreator2.model.VLM_wing import VLM_Var
 
-
-TEMPLATE_PATH = Path (__file__).resolve ().parents[1] / "templates" / "Trapezoid.pc2"
-
+from vlm_fixtures import real_t1_polar, real_t2_polar
 
 
-class TestVLMT2EndToEndGeneration (unittest.TestCase):
+
+class TestVLMT1Integration (unittest.TestCase):
+
+    def test_full_t1_wing_polar_generates_end_to_end (self):
+
+        polar = real_t1_polar ()                   # pre-baked polars - no generation needed, fast
+        polar.generate_polar (alpha_start=-2.0, alpha_max=8.0, step=2.0)
+
+        self.assertTrue (polar.is_generated)
+        self.assertTrue (polar.is_T1)
+        self.assertGreater (len (polar.opPoints), 3)
+
+        vtas_values = []
+        for opPoint in polar.opPoints:
+            self.assertFalse (opPoint.cl_max_reached)
+            vtas_values.append (opPoint.vtas)
+
+        # T1: vtas is fixed by Re alone - the same value at every opPoint, unlike T2
+        self.assertEqual (len (set (vtas_values)), 1)
+
+        with tempfile.TemporaryDirectory () as directory:
+            path = str (Path (directory) / "t1_polar.csv")
+            polar.export_to_csv (path)
+
+            with open (path, encoding="utf-8") as csv_file:
+                rows = csv_file.readlines ()
+
+            self.assertEqual (len (rows), len (polar.opPoints) + 1)     # header + one row per opPoint
+            self.assertIn ("T1", rows[1])
+
+
+
+class TestVLMT2Integration (unittest.TestCase):
 
     @pytest.mark.slow
     def test_full_t2_wing_polar_generates_end_to_end (self):
+        """Marked slow: drives real NeuralFoil generation for T2's Re-grid bootstrap and
+        per-section grids, unlike T1 which reuses the wing's pre-baked polars."""
 
-        wing = Wing (str (TEMPLATE_PATH))
-        vlm_wing = wing.vlm_wing
-
-        template = Polar_Definition ({"nf_model_size": "xlarge"})      # force NeuralFoil - fast and deterministic
-        wing_load = 8.0                                                # kg/m² - typical model glider wing load
-
-        polar = vlm_wing.polar_T2_at (wing_load, template)
+        polar = real_t2_polar (wing_load=8.0)
         polar.generate_polar (alpha_start=-2.0, alpha_max=10.0, step=1.0)
 
         self.assertTrue (polar.is_generated)
         self.assertTrue (polar.is_T2)
         self.assertGreater (len (polar.opPoints), 3)                   # some leading alphas are invalid for T2, skipped
 
-        wing_area = vlm_wing.wing_area
+        wing_area = polar.vlm_wing.wing_area
         weight    = polar.t2_wing_load * wing_area * 9.81
 
         vtas_values     = []
