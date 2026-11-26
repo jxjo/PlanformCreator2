@@ -142,6 +142,58 @@ class TestVLMOpPointExport(unittest.TestCase):
 
         self.assertAlmostEqual(op_point.Cd_ind_elliptical, 0.6**2 / (np.pi * 7.0))
 
+
+    def test_zero_values_can_converge(self):
+        self.assertTrue(VLM_OpPoint._converged(
+            np.array([0.0, 0.0]), np.array([0.0, 0.0])))
+        self.assertFalse(VLM_OpPoint._converged(
+            np.array([0.0, np.nan]), np.array([0.01, np.nan])))
+
+
+    def test_viscous_cp_masks_non_finite_stripes(self):
+        op_point = object.__new__(VLM_OpPoint)
+        op_point._cl_max_reached = True
+        op_point._cp = np.arange(1.0, 5.0)
+        op_point._aero_results = {
+            VLM_Var.CL: np.array([np.nan, 0.3]),
+        }
+        op_point.polar = SimpleNamespace(
+            vlm_wing=SimpleNamespace(n_panels=4, nx_panels=2))
+
+        np.testing.assert_array_equal(
+            op_point.Cp_viscous_panels,
+            np.array([0.0, 0.0, 3.0, 4.0]))
+
+
+    def test_lift_coefficient_uses_panel_reference_area(self):
+        wing = SimpleNamespace(
+            n_panels=1,
+            nx_panels=1,
+            panels_normal=np.array([[0.0, 0.0, 1.0]]),
+            panels_area=np.array([0.4]),
+            wing_area=1.0,
+            wing_area_panels=0.8,
+            stripes_y=np.array([0.25]),
+            stripes_width=np.array([0.5]),
+            stripes_chord=np.array([0.8]),
+        )
+        op_point = object.__new__(VLM_OpPoint)
+        op_point.polar = SimpleNamespace(is_T1=True, q_dyn=10.0, vlm_wing=wing)
+        op_point.alpha = 3.0
+        op_point._cl_max_reached = False
+        op_point._has_vlm_error = False
+
+        results = op_point._calc_lift_coefficients(
+            np.array([0.5]),
+            np.zeros(1),
+            np.array([-1.0]),
+            np.array([1.0]),
+        )
+
+        self.assertAlmostEqual(results[VLM_Var.WING_CL], 0.5)
+        self.assertNotIn(VLM_Var.WING_LIFT, results)
+
+
     def test_trefftz_drag_matches_rectangular_xflr_reference(self):
         velocity = 31.8
         chord = 0.23
@@ -160,7 +212,7 @@ class TestVLMOpPointExport(unittest.TestCase):
         wing = SimpleNamespace(
             ny_panels=len(strip_cl),
             nx_panels=4,
-            wing_area=2.0 * chord,
+            wing_area_panels=2.0 * chord,
             wing_ar=2.0**2 / (2.0 * chord),
             stripes_chord=np.full(len(strip_cl), chord),
             stripes_y=(y_edges[:-1] + y_edges[1:]) / 2.0,
@@ -183,7 +235,8 @@ class TestVLMOpPointExport(unittest.TestCase):
             VLM_Var.WING_CD_IND: 0.007828,
         }
 
-        trefftz = op_point._calc_drag_trefftz()
+        trefftz = op_point._calc_drag_trefftz(
+            polar.q_dyn, op_point._cp)
 
         self.assertAlmostEqual(trefftz[VLM_Var.WING_CD_IND], 0.006328, delta=0.0001)
         self.assertEqual(op_point._aero_results[VLM_Var.WING_CD_IND], 0.007828)
@@ -199,7 +252,7 @@ class TestVLMOpPointExport(unittest.TestCase):
         wing = SimpleNamespace(
             ny_panels=len(strip_cl),
             nx_panels=4,
-            wing_area=2.0 * chord,
+            wing_area_panels=2.0 * chord,
             wing_ar=2.0**2 / (2.0 * chord),
             stripes_chord=np.full(len(strip_cl), chord),
             stripes_y=(y_edges[:-1] + y_edges[1:]) / 2.0,
@@ -228,8 +281,8 @@ class TestVLMOpPointExport(unittest.TestCase):
                 q_dyn=0.5 * 1.225 * velocity**2,
                 is_T1=True,
                 is_T2=False,
-                cd_at_stripes=lambda cl: np.full(cl.shape, 0.01),
-                xtr_at_stripes=lambda cl: (
+                cd_at_stripes=lambda cl, stripe_polars=None: np.full(cl.shape, 0.01),
+                xtr_at_stripes=lambda cl, stripe_polars=None: (
                     np.full(cl.shape, np.nan), np.full(cl.shape, np.nan)),
             )
             op_point = object.__new__(VLM_OpPoint)
@@ -238,11 +291,11 @@ class TestVLMOpPointExport(unittest.TestCase):
             op_point._cp = np.repeat(strip_cl, 4)
             op_point.alpha = 5.0
 
-            drag = op_point._calc_drag()
+            drag = op_point._calc_drag(results, [], polar.q_dyn, op_point._cp)
 
             expected_cd_ind = (0.006328 if use_trefftz else
                                np.sum(np.deg2rad(3.0) * strip_cl * chord /
-                                      (wing.wing_area / 2.0) * wing.stripes_width))
+                                      (wing.wing_area_panels / 2.0) * wing.stripes_width))
             self.assertAlmostEqual(drag[VLM_Var.WING_CD_IND], expected_cd_ind, delta=0.0001)
             self.assertAlmostEqual(drag[VLM_Var.WING_CD],
                             drag[VLM_Var.WING_CD_IND] + drag[VLM_Var.WING_CD_AIRFOIL], delta=1e-10)

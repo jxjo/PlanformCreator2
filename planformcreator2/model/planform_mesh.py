@@ -41,6 +41,8 @@ class Mesh_Strategy:
     }
 
     PANEL_WIDTH_MIN       = 0.002                       # Minimum width of a spanwise panel
+    CN_RATIO_TOLERANCE    = 1e-10                       # Floating-point rounding only
+    CN_TIP_TOLERANCE      = 1e-10                       # Floating-point rounding only
 
     def __init__ (self, mesh: "Planform_Mesh", dataDict: dict | None = None):
         """Bind this strategy to its mesh and load its configuration."""
@@ -54,6 +56,7 @@ class Mesh_Strategy:
         self._cn_ratio_min      = None
         self._width_min_targ    = None
         self._width_min_cur     = None
+        self._sections_need_rebuild = False
 
         self._from_dict (dataDict)
 
@@ -89,6 +92,17 @@ class Mesh_Strategy:
         self.set_width_min_targ (fromDict (data, "width_min", self.PANEL_WIDTH_MIN))
 
 
+    def _is_cn_tip_ensured (self) -> bool:
+        """Check if the minimum tip chord is ensured."""
+
+        if self.cn_tip_min is None:
+            return True
+        tip = self.wingSections_mesh[-1]
+        if tip.is_tip:
+            return tip.cn + self.CN_TIP_TOLERANCE >= self.cn_tip_min
+        return abs (tip.cn - self.cn_tip_min) <= self.CN_TIP_TOLERANCE
+
+
     def _apply_cn_tip_min (self):
         """ 
         delete all helper sections which are beyond the minimum tip chord 
@@ -107,13 +121,15 @@ class Mesh_Strategy:
 
         # is the last before tip already less than cn_tip_min?
         last_before_tip = self.wingSections_planform[-2]
-        if last_before_tip.cn < self.cn_tip_min:
+        if last_before_tip.cn + self.CN_TIP_TOLERANCE < self.cn_tip_min:
             return
 
         # position of an additional section at cn_tip_min
         yn_tip_min = self.mesh.parent_planform.xn_at_cn (self.cn_tip_min, fast=False)
 
-        if round(yn_tip_min, 4) >= 1.0:                               # sanity
+        # A valid inverse position can be much closer than 0.0001 from the tip.
+        # Rounding here turns otherwise valid cut positions into xn=1.0.
+        if yn_tip_min >= 1.0:                                # sanity
             return
         
         # is there enough width to add an additional section at cn_tip_min?
@@ -146,6 +162,20 @@ class Mesh_Strategy:
         for section in self.wingSections_planform[:]:
             if section.is_for_panels:
                 self.wingSections_planform.remove(section)
+
+
+    def _are_section_positions_valid (self) -> bool:
+        """Check section ordering and helper spacing before reusing sections."""
+        sections = self.wingSections_planform
+        for left, right in zip (sections, sections[1:]):
+            distance = right.xn - left.xn
+            if distance <= 0:
+                return False
+            excluded_tip = right.is_tip and self.cn_tip_min is not None and right.cn < self.cn_tip_min
+            if (distance < WingSections.MIN_XN_DISTANCE and
+                (left.is_for_panels or right.is_for_panels) and not excluded_tip):
+                return False
+        return True
 
 
     @property
@@ -235,13 +265,15 @@ class Mesh_Strategy:
         wingSections = self.wingSections_planform
 
         if value == 0.0:
-            self._cn_tip_min = 0.09
+            value = 0.09
         elif value is not None:
             cn_min = 0.01
             cn_max = max (wingSections[1].cn, 0.5)
-            self._cn_tip_min = clip (value, cn_min, cn_max)
-        else:
-            self._cn_tip_min = None
+            value = clip (value, cn_min, cn_max)
+
+        if value != self._cn_tip_min:
+            self._cn_tip_min = value
+            self._sections_need_rebuild = True
 
 
     @property
@@ -252,7 +284,10 @@ class Mesh_Strategy:
 
     def set_cn_ratio_min (self, value: float | None):
         """Set the minimum chord ratio between adjacent sections."""
-        self._cn_ratio_min = clip (value, 0.05, 1.0) if value is not None else None
+        value = clip (value, 0.05, 1.0) if value is not None else None
+        if value != self._cn_ratio_min:
+            self._cn_ratio_min = value
+            self._sections_need_rebuild = True
 
 
     @property
@@ -277,6 +312,22 @@ class Mesh_Strategy:
         return 0.0
     
 
+    def _is_cn_ratio_ensured (self) -> bool:
+        """Check if the minimum chord ratio between adjacent sections is ensured."""
+
+        sections = self.wingSections_mesh
+
+        if self.cn_ratio_min is None:
+            return not any (section.is_for_panels for section in sections[1:-1])
+
+        for i in range (len (sections) - 1):
+            cn_left  = sections[i].cn
+            cn_right = sections[i + 1].cn
+            if cn_left and cn_right / cn_left + self.CN_RATIO_TOLERANCE < self.cn_ratio_min:
+                return False
+        return True
+
+
     def _apply_cn_ratio_min (self):
         """Insert helper sections until adjacent section chord ratios are high enough."""
 
@@ -288,7 +339,7 @@ class Mesh_Strategy:
 
         while section_inserted and cycle < 15:
 
-            sections = self.wingSections_planform
+            sections = self.wingSections_mesh
             section_inserted = False
             for index in range (len (sections) - 1):
 
@@ -296,8 +347,9 @@ class Mesh_Strategy:
                 cn_right = sections[index + 1].cn
 
                 # insert new section if the section width is above the minimum and the chord ratio is below the minimum
-                if cn_right / cn_left < self.cn_ratio_min:
-                    new_section = sections.create_after (index=index, is_for_panels=True, ensure_distance=True)
+                if cn_right / cn_left + self.CN_RATIO_TOLERANCE < self.cn_ratio_min:
+                    new_section = self.wingSections_planform.create_after (
+                        index=index, is_for_panels=True, ensure_distance=True)
                     if new_section:
                         section_inserted = True
                         break
@@ -306,11 +358,18 @@ class Mesh_Strategy:
 
 
     def prepare_sections (self):
-        """Rebuild mesh helper sections before generating a mesh."""
+        """Reuse or rebuild mesh helper sections before generating a mesh."""
+
+        if (not self._sections_need_rebuild and
+            self._are_section_positions_valid() and
+            self._is_cn_ratio_ensured() and
+            self._is_cn_tip_ensured()):
+            return                                          # nothing to do - all ready
 
         self._remove_all_helper_sections ()
-        self._apply_cn_ratio_min ()
         self._apply_cn_tip_min ()
+        self._apply_cn_ratio_min ()
+        self._sections_need_rebuild = False
 
 
     @property
@@ -391,7 +450,8 @@ class Mesh_Strategy:
         """ all wingSections of the mesh"""
         all_sections = self.wingSections_planform [:]
         for index, section in enumerate (all_sections):
-            if self.cn_tip_min and round (section.cn, 2) < self.cn_tip_min:
+            if (self.cn_tip_min is not None and
+                section.cn + self.CN_TIP_TOLERANCE < self.cn_tip_min):
                 return all_sections[:index]
         return all_sections
 
@@ -457,7 +517,7 @@ class Mesh_Strategy_Trapezoidal (Mesh_Strategy):
             data = {}
         self._wy_panels = fromDict (data, "wy_panels", 8)
         self._width_min_targ = fromDict (data, "width_min", None)
-        self._cn_diff_max = fromDict (data, "cn_diff_max", None)
+        self.set_cn_diff_max (fromDict (data, "cn_diff_max", None))
 
 
     @property
@@ -479,7 +539,10 @@ class Mesh_Strategy_Trapezoidal (Mesh_Strategy):
 
     def set_cn_diff_max (self, value: float | None):
         """Set the chord-deviation limit and optimize mesh helper sections."""
-        self._cn_diff_max = clip (value, 0.0, 0.2) if value is not None else None
+        value = clip (value, 0.0, 0.2) if value is not None else None
+        if value != self._cn_diff_max:
+            self._cn_diff_max = value
+            self._sections_need_rebuild = True
 
 
     @override
@@ -539,17 +602,50 @@ class Mesh_Strategy_Trapezoidal (Mesh_Strategy):
         return np.round (yn_stations * self.mesh.span, 6)
 
 
+    def _is_cn_ratio_and_diff_ensured (self) -> bool:
+        """
+        Check if the minimum chord ratio between adjacent sections
+        and the maximum chord deficit are ensured.
+        """
+
+        sections = self.wingSections_mesh
+
+        # in this case there shouldn't be any helper section
+        if self.cn_ratio_min is None and self.cn_diff_max is None:
+            return not any (section.is_for_panels for section in sections[1:-1])
+
+        # check: cn_diff satisfied
+        if self.cn_diff_max is not None:
+            xn = np.array ([section.xn for section in sections])
+            yn_mid    = (xn[:-1] + xn[1:]) / 2
+            cn_mesh   = self.cn_at (yn_mid)
+            cn_parent = self.mesh.parent_planform.n_distrib.at (yn_mid)
+            if np.any (cn_parent - cn_mesh > self.cn_diff_max):
+                return False
+
+        if self.cn_ratio_min is not None and not self._is_cn_ratio_ensured ():
+            return False
+
+        return True
+
+
     @override
     def prepare_sections (self):
-        """Rebuild trapezoidal mesh helper sections before generating a mesh."""
+        """Reuse or rebuild trapezoidal mesh helper sections before generating a mesh."""
+
+        if (not self._sections_need_rebuild and
+            self._are_section_positions_valid() and
+            self._is_cn_ratio_and_diff_ensured() and
+            self._is_cn_tip_ensured()):
+            return                                          # nothing to do - all ready
 
         self._remove_all_helper_sections ()
+        self._apply_cn_tip_min ()
         self._apply_cn_ratio_min ()
 
         if self.cn_diff_max:
             self._optimize_cn_diff ()
-
-        self._apply_cn_tip_min ()
+        self._sections_need_rebuild = False
 
 
     def _apply_width_min (self, yn_sec: np.ndarray, yn_rel_stations: np.ndarray) -> np.ndarray:
@@ -595,7 +691,7 @@ class Mesh_Strategy_Trapezoidal (Mesh_Strategy):
 
         while section_inserted and cycle < 15:
 
-            sections = self.wingSections_planform
+            sections = self.wingSections_mesh
             section_inserted = False
             xn = np.array ([section.xn for section in sections])
             yn_mid = (xn[:-1] + xn[1:]) / 2
@@ -604,7 +700,8 @@ class Mesh_Strategy_Trapezoidal (Mesh_Strategy):
 
             violating_indices = np.flatnonzero (cn_parent - cn_mesh > self.cn_diff_max)
             for index in violating_indices:
-                new_section = sections.create_after (index=int(index), is_for_panels=True, ensure_distance=True)
+                new_section = self.wingSections_planform.create_after (
+                    index=int(index), is_for_panels=True, ensure_distance=True)
                 if new_section:
                     section_inserted = True
                     break
@@ -941,4 +1038,3 @@ class Planform_Mesh:
         """ reset current strategy settings"""
 
         self.strategy.reset ()
-

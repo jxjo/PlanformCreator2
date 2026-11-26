@@ -227,6 +227,18 @@ class Reference_Wing (Wing):
         pass
 
 
+    @property
+    def flight_speed (self) -> float:
+        """User-selected target flight speed [m/s]."""
+        return self.parent_wing.flight_speed
+
+
+    def set_flight_speed (self, aVal: float):
+        """Set the target flight speed [m/s]."""
+        logger.warning("Setting flight speed of the reference wing is not allowed.")
+        pass
+
+
     def _adapt_polar_def (self, polar_def: Polar_Definition) -> Polar_Definition:
         """Scale / adapt (no_flap) a polar definition of parent wing for self."""
 

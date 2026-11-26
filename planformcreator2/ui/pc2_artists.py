@@ -62,7 +62,8 @@ _VLM_VAR_BASE = {VLM_Var.CL, VLM_Var.CD,                                # 'plain
                  VLM_Var.CM, VLM_Var.MOMENT_SPAN, 
                  VLM_Var.WING_CL, VLM_Var.WING_DRAG,             
                  VLM_Var.WING_CD, VLM_Var.WING_GLIDE, 
-                 VLM_Var.WING_MOMENT, VLM_Var.WING_CM, VLM_Var.WING_LIFT}
+                 VLM_Var.WING_MOMENT, VLM_Var.WING_CM, VLM_Var.WING_LIFT,
+                 VLM_Var.WING_VTAS}
 
 _VLM_VAR_ALPHA_AXIS = {VLM_Var.Y, VLM_Var.WING_ALPHA}
 _VLM_VAR_CL_AXIS    = {VLM_Var.CL, VLM_Var.WING_CL, VLM_Var.WING_LIFT}
@@ -1562,8 +1563,11 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
                     if var == VLM_Var.CL:
                         self._plot_critical_Cl_stripes (vlm_wing, aero_results, mask, "Critical range")
                     elif var == VLM_Var.CL_MAX_AIRFOIL:
-                        self._plot_cl_max_values (vlm_polar, pen.color())
-                    elif var != VLM_Var.CL_MIN_AIRFOIL and not critical_plotted:
+                        self._plot_cl_max_values (vlm_polar, aero_results, pen.color())
+                    elif var == VLM_Var.CL_MIN_AIRFOIL:
+                        if vlm_polar.is_T2:
+                            self._plot_t2_cl_floor ()
+                    elif not critical_plotted:
                         critical_plotted = True                 # same stripes for all vars - plot once to avoid stacked alpha
                         self._plot_critical_stripes (vlm_wing, aero_results, mask, "Critical range")
 
@@ -1572,7 +1576,7 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             if vlm_polar.is_main_polar:
 
                 # plot total wing values
-                self._plot_wing_values (vlm_polar, vars, aero_results)
+                self._plot_wing_values (vlm_polar, opPoint, vars, aero_results)
 
                 # error message for error in VLM calculation 
                 if self.opPoint.has_vlm_error:
@@ -1617,7 +1621,14 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             return
 
         cl_vlm   = results [VLM_Var.CL_VLM]
-        cl_limit = np.where (cl_vlm >= 0.0, results [VLM_Var.CL_MAX_AIRFOIL], results [VLM_Var.CL_MIN_AIRFOIL])
+        cl_max   = results [VLM_Var.CL_MAX_AIRFOIL]
+        cl_min   = results [VLM_Var.CL_MIN_AIRFOIL]
+
+        # pick whichever limit cl_vlm is actually closer to (the one it violated) - cl_vlm
+        # alone can no longer tell which limit is active now that a T2 cl_min can be
+        # positive too (see seed_cl_min_stripes), so its sign is not a reliable indicator
+        near_max = (cl_max - cl_vlm) <= (cl_vlm - cl_min)
+        cl_limit = np.where (near_max, cl_max, cl_min)
         y        = results [VLM_Var.Y]
         b        = vlm_wing.stripes_width
 
@@ -1672,30 +1683,72 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             label = None
 
 
-    def _plot_cl_max_values (self, vlm_polar : VLM_Polar, color):
-        """plot Cl max at wingsection """
+    def _plot_cl_max_values (self, vlm_polar : VLM_Polar, aero_results: dict, color):
+        """
+        Plot Cl max at wingsection - using the current opPoint's per-stripe
+        CL_MAX_AIRFOIL (interpolated to the section position), so this follows the
+        actual alpha-dependent local Re for T2, not a fixed nominal-Re snapshot. The
+        Re label is the Re VLM_Section_Polar last resolved for this section (the
+        section's one fixed Re for T1; the current opPoint's locally converged Re for
+        T2). In dev mode for a T2 polar, also shows the Re bracket (left..right,
+        clamped?) behind that resolution.
+        """
 
         color_max = QColor (color).darker(120)
         color_re  = QColor (self.COLOR_NORMAL).darker(120)
 
-        # get section values from vlm_polar
-        polars = vlm_polar.airfoil_polar_sections
-        cl_max_sections = np.array ([np.max (polar.cl) for polar in polars])
-        x      = vlm_polar.vlm_wing.sections_y * 1000.0
+        section_polars = vlm_polar.airfoil_polar_sections
+        sections_y = vlm_polar.vlm_wing.sections_y
+        x = sections_y * 1000.0
 
-        for i, cl_max in enumerate (cl_max_sections):
+        stripes_y      = aero_results [VLM_Var.Y]
+        stripes_cl_max = aero_results [VLM_Var.CL_MAX_AIRFOIL]
 
-            polar = polars[i] 
+        for i, section_polar in enumerate (section_polars):
+
+            cl_max  = float (np.interp (sections_y[i], stripes_y, stripes_cl_max))
+            re_used = section_polar.last_re_target
+            if re_used is None:
+                re_used = section_polar.nominal_re           # not yet resolved - fall back
 
             self._plot_point (x[i], cl_max, color=color_re, textFill="black", size=0, 
-                              text=f"{polar.re_asK}k", textColor=color_re, anchor=(0.5,2.0))
+                              text=f"{re_used / 1000.0:.0f}k", textColor=color_re, anchor=(0.5,2.0))
             self._plot_point (x[i], cl_max, color=color_max, textFill="black", size=0, 
                               text=f"{cl_max:.2f}", textColor=color_max, anchor=(0.5,1.1))
         return
 
 
+    def _plot_t2_cl_floor (self):
+        """
+        Shade and mark the cl range below VAL_RANGE_CL_T2[0] in the 'Cl along span'
+        plot - T2 has no valid level-flight solution there (see
+        VLM_Polar.seed_cl_min_stripes), mirroring VLM_Polar_Artist._plot_t2_cl_floor.
+        """
 
-    def _plot_wing_values (self, vlm_polar: VLM_Polar, vars: list, aero_results: dict):
+        cl_floor = Polar_Definition.VAL_RANGE_CL_T2[0]
+
+        brush = QColor ("gray")
+        brush.setAlphaF (0.2)
+        pen   = pg.mkPen (self.COLOR_HINT, width=1, style=Qt.PenStyle.DashLine)
+        font  = QFont ()
+        font.setPointSize (self.SIZE_SMALL)
+
+        shade = _Region_Out_Of_Range (values=(-_Region_Out_Of_Range.OUT_OF_VIEW, cl_floor),
+                                      orientation="horizontal",
+                                      movable=False, brush=brush, pen=pg.mkPen (None))
+        shade.setZValue (0)
+        self._add (shade)
+
+        line = pg.InfiniteLine (pos=cl_floor, angle=0, pen=pen, label=f"CL < {cl_floor:.2f}",
+                                labelOpts={'position': 0.9, 'color': self.COLOR_HINT,
+                                           'anchors': [(1.1, 0.5), (1.1, 0.5)]})
+        line.label.setFont (font)
+        line.setZValue (1)
+        self._add (line)
+
+
+
+    def _plot_wing_values (self, vlm_polar: VLM_Polar, opPoint: VLM_OpPoint, vars: list, aero_results: dict):
         """plot wing values of opPoint """
 
         vlm_wing = vlm_polar.vlm_wing
@@ -1707,32 +1760,32 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
         if VLM_Var.CL in vars:
             values = aero_results [VLM_Var.CL]
             value  = aero_results[VLM_Var.WING_CL]
-            text   = f"Wing CL={value:.3f}" if ~np.isnan(value) else "Wing CL=?"
+            text   = f"Wing CL: {value:.3f}" if ~np.isnan(value) else "Wing CL: ?"
 
         elif VLM_Var.LIFT_SPAN in vars:
             values = aero_results [VLM_Var.LIFT_SPAN]
             value  = aero_results[VLM_Var.WING_LIFT]
-            text   = f"Wing Lift={value:.2f}N" if ~np.isnan(value) else "Wing Lift=?"
+            text   = f"Wing Lift: {value:.2f}N" if ~np.isnan(value) else "Wing Lift: ?"
 
         elif VLM_Var.DRAG_SPAN in vars:
             values = aero_results [VLM_Var.DRAG_SPAN]
             value  = aero_results[VLM_Var.WING_DRAG]
-            text   = f"Wing Drag={value:.2f}N" if ~np.isnan(value) else "Wing Drag=?"
+            text   = f"Wing Drag: {value:.2f}N" if ~np.isnan(value) else "Wing Drag: ?"
 
         elif VLM_Var.CD_SPAN in vars or VLM_Var.CD in vars:
             values = aero_results [VLM_Var.CD]
             value  = aero_results[VLM_Var.WING_CD]
-            text   = f"Wing CD={value:.4f}" if ~np.isnan(value) else "Wing CD=?"
+            text   = f"Wing CD: {value:.4f}" if ~np.isnan(value) else "Wing CD: ?"
 
         elif VLM_Var.CM in vars:
             values = aero_results [VLM_Var.CM]
             value  = aero_results[VLM_Var.WING_CM]
-            text   = f"Wing CM={value:.3f}" if ~np.isnan(value) else "Wing CM=?"
+            text   = f"Wing CM: {value:.3f}" if ~np.isnan(value) else "Wing CM: ?"
 
         elif VLM_Var.MOMENT_SPAN in vars:
             values = aero_results [VLM_Var.MOMENT_SPAN]
             value  = aero_results[VLM_Var.WING_MOMENT]
-            text   = f"Wing M={value:.2f}Nm" if ~np.isnan(value) else "Wing M=?"
+            text   = f"Wing M: {value:.2f}Nm" if ~np.isnan(value) else "Wing M: ?"
 
         elif VLM_Var.ALPHA in vars:
             values = aero_results [VLM_Var.ALPHA]
@@ -1744,6 +1797,13 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
 
         if text:
             self._plot_point (x, y, size=0, text=text, textFill="black", anchor=(0.5,0.0))
+
+        # T2: velocity varies per opPoint (unlike T1, where it's fixed and already shown
+        # elsewhere) - show the current opPoint's true air speed right below the wing value
+        if vlm_polar.is_T2:
+            vtas = aero_results [VLM_Var.WING_VTAS]
+            vtas_text = f"v: {vtas:.1f}m/s" if vtas is not None else "v: ?"
+            self._plot_point (x, y, size=0, text=vtas_text, textFill="black", anchor=(0.5,-1.0))
 
         # plot stall indication if any panel is at maximum lift condition
         stall          = np.isnan (aero_results [VLM_Var.WING_CL])
@@ -1786,7 +1846,8 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
 
     possible_vars = [VLM_Var.WING_CL, VLM_Var.WING_CD, VLM_Var.WING_GLIDE, VLM_Var.WING_CM, 
                      VLM_Var.WING_ALPHA, 
-                     VLM_Var.WING_LIFT, VLM_Var.WING_DRAG, VLM_Var.WING_MOMENT]
+                     VLM_Var.WING_LIFT, VLM_Var.WING_DRAG, VLM_Var.WING_MOMENT,
+                     VLM_Var.WING_VTAS]
     
     additional_plots = {
         VLM_Var.WING_CD :           [VLM_Var.WING_CD_AIRFOIL, VLM_Var.WING_CD_IND],
@@ -1899,23 +1960,31 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
                 self._plot_dataItem  (x, y, name=label, pen = pen, 
                                         symbol=symbol, antialias = antialias, zValue=zValue)
 
+        if self.vlm_polar.is_T2:
+            self._plot_t2_cl_floor ()
+
         if self.show_level_flight:
             self._plot_level_flight_point ()
 
         if self.show_kpis:
-            self._plot_kpis()
+            self._plot_kpis(self.vlm_polar.is_T2)
 
 
     def _plot_level_flight_point (self):
-        """Plot the level-flight point for the currently selected polar axes."""
+        """Plot the T1 level-flight or T2 flight-speed point."""
 
-        x_level, y_level = self.vlm_polar.cl_level_flight_vars (self.xyVars)
+        x_level, y_level = self.vlm_polar.flight_point_vars (self.xyVars)
         if x_level is None or y_level is None:
-            self._plot_text (f"Level flight condition outside existing polar range", color= "red",  itemPos=(0.5, 1))
+            point_name = "Flight speed" if self.vlm_polar.is_T2 else "Level flight condition"
+            self._plot_text (f"{point_name} outside existing polar range",
+                             color="red", itemPos=(0.5, 1))
             return
 
         y_str = self._round_var(self.xyVars[1], y_level)
-        text = f"Level flight {self.xyVars[1]}: {y_str}"
+        if self.vlm_polar.is_T2:
+            text = f"Flight speed {self.vlm_polar.vlm_wing._wing.flight_speed:.1f}m/s"
+        else:
+            text = f"Level flight {self.xyVars[1]}: {y_str}"
 
         color       = QColor('gold')
         brush_color = QColor('black')
@@ -1927,7 +1996,7 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
 
         # show ref polar point if available
         if self.ref_vlm_polar is not None:
-            x_ref, y_ref = self.ref_vlm_polar.cl_level_flight_vars (self.xyVars)
+            x_ref, y_ref = self.ref_vlm_polar.flight_point_vars (self.xyVars)
             if x_ref is not None and y_ref is not None:
 
                 color       = COLOR_REF_PC2
@@ -1936,6 +2005,41 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
 
                 self._plot_point (x_ref, y_ref, symbol='s', size=10, color=color,  brush=brush_color)
 
+
+    def _plot_t2_cl_floor (self):
+        """
+        For a T2 polar, shade and mark the cl range below VAL_RANGE_CL_T2[0] - T2 has no
+        valid level-flight solution there (sustained flight would need infinite speed),
+        so the generated polar never has opPoints in this range, mirroring the cut
+        regions of the delta polar view (see VLM_Polar.seed_cl_min_stripes).
+        """
+
+        if VLM_Var.WING_CL not in self.xyVars:
+            return
+
+        cl_floor = Polar_Definition.VAL_RANGE_CL_T2[0]
+        is_x     = self.xyVars[0] == VLM_Var.WING_CL
+
+        brush = QColor ("gray")
+        brush.setAlphaF (0.2)
+        pen   = pg.mkPen (self.COLOR_HINT, width=1, style=Qt.PenStyle.DashLine)
+        font  = QFont ()
+        font.setPointSize (self.SIZE_SMALL)
+
+        region = (-_Region_Out_Of_Range.OUT_OF_VIEW, cl_floor)
+        shade  = _Region_Out_Of_Range (values=region, orientation="vertical" if is_x else "horizontal",
+                                       movable=False, brush=brush, pen=pg.mkPen (None))
+        shade.setZValue (0)
+        self._add (shade)
+
+        angle  = 90 if is_x else 0
+        anchor = (-0.1, 0.5) if is_x else (1.1, 1.1)
+        line = pg.InfiniteLine (pos=cl_floor, angle=angle, pen=pen, label=f"CL < {cl_floor:.2f}",
+                                labelOpts={'position': 0.03 if is_x else 0.97, 'color': self.COLOR_HINT,
+                                           'anchors': [anchor, anchor]})
+        line.label.setFont (font)
+        line.setZValue (1)
+        self._add (line)
 
 
     def _get_additional_plots (self) -> list[Tuple[VLM_Var, VLM_Var]]:
@@ -1953,7 +2057,7 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
         return xyVars_list
 
 
-    def _plot_kpis (self):
+    def _plot_kpis (self, is_T2: bool):
         """Plot the key performance indicators (KPIs) for the currently selected polar axes."""
 
         def is_plot_like (xvars : list, yvar: VLM_Var) -> bool:
@@ -1964,9 +2068,11 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
 
         # which kpis should be plotted based on the current xyVars?
         if is_plot_like ([VLM_Var.WING_CL, VLM_Var.WING_ALPHA], VLM_Var.WING_CD):
-            kpis = [VLM_KPI.CD_MIN, VLM_KPI.GLIDE_MAX, VLM_KPI.CL_MAX, VLM_KPI.CD_0]
-            if self.show_level_flight:                      # level flight needed to make sense
+            kpis = [VLM_KPI.CD_MIN, VLM_KPI.GLIDE_MAX, VLM_KPI.CL_MAX]
+            if self.show_level_flight and not is_T2:        # radius minimum needs T1 level-flight CL
                 kpis.append(VLM_KPI.RADIUS_MIN)
+            if not is_T2:
+                kpis.append(VLM_KPI.CD_0)
         elif is_plot_like ([VLM_Var.WING_CL, VLM_Var.WING_ALPHA], VLM_Var.WING_GLIDE):
             kpis = [VLM_KPI.GLIDE_MAX, VLM_KPI.CL_MAX]
         elif is_plot_like ([VLM_Var.WING_CL, VLM_Var.WING_ALPHA], VLM_Var.WING_CL):
@@ -2046,6 +2152,8 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
 class _Region_Out_Of_Range (pg.LinearRegionItem):
     """ shaded region which doesn't take part in the auto range of the view box """
 
+    OUT_OF_VIEW = 1e3
+
     def dataBounds (self, axis, frac=1.0, orthoRange=None):
         # a region extending 'to infinity' would be part of the auto range (button Fit) 
         #   and zoom the view out to its extent. The stock item returns its region here
@@ -2057,7 +2165,7 @@ class VLM_Polar_Delta_Artist (Abstract_Artist_Planform):
     Plot the delta between the current VLM polar and a reference polar.
     """
 
-    OUT_OF_VIEW = 1e6                                   # 'infinite' extent of a shaded region 
+    OUT_OF_VIEW = _Region_Out_Of_Range.OUT_OF_VIEW
 
     def __init__ (self, *args, 
                   polar_fn : Callable = None,
@@ -2191,11 +2299,11 @@ class VLM_Polar_Delta_Artist (Abstract_Artist_Planform):
             self._plot_point (x_min, y_min, color=color_negative, symbol='s', size=7, anchor=(0.4, -0.1), zValue=3,
                      text=f"{y_min:{delta_format}}", textColor=color_negative)
         
-        # Plot the level-flight point for the currently selected polar axes.
+        # Plot the flight point for the currently selected polar axes.
 
         if self.show_level_flight:
 
-            x_level, _ = self.vlm_polar.cl_level_flight_vars (self.delta_vars)
+            x_level, _ = self.vlm_polar.flight_point_vars (self.delta_vars)
             if x_level is None : return
 
             # interpolate within the compared range only - no marker in the shaded regions
@@ -2203,10 +2311,12 @@ class VLM_Polar_Delta_Artist (Abstract_Artist_Planform):
             if not np.isfinite (y_level): return
 
             brush_color = QColor('black')
-            brush_color.setAlphaF (0.6); 
+            brush_color.setAlphaF (0.6)
 
+            flight_text = ("Flight speed" if self.vlm_polar.is_T2
+                           else "Level flight")
             self._plot_point (x_level, y_level, symbol='s', size=10, color='gold',  brush=brush_color,
-                        text="Level flight", textFill=pg.mkBrush (brush_color), zValue=5,
+                        text=flight_text, textFill=pg.mkBrush (brush_color), zValue=5,
                         textOffset=(0, 27),anchor=(0.4, 1.0))
 
             textColor = color_positive if y_level >= 0 else color_negative

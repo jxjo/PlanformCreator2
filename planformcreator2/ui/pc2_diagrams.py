@@ -22,7 +22,8 @@ from airfoileditor.base.panels          import Container_Panel, MessageBox, Toas
 
 from airfoileditor.model.polar_set      import *
 from airfoileditor.model.xo2_driver     import Worker
-from airfoileditor.ui.util_dialogs      import Polar_Definition_Dialog, Calc_Reynolds_Dialog
+from airfoileditor.resources            import DEV_MODE
+from airfoileditor.ui.util_dialogs      import Polar_Definition_Dialog
 
 # ---- pc2 modules  
 
@@ -586,15 +587,6 @@ class Item_VLM_Panels (Item_Abstract):
     # self listens to paneling changes, so no need to refresh manually
     pass
 
-    @property
-    def cur_vlm_opPoint (self) -> VLM_OpPoint | None: 
-        """ returns the current VLM operating point - only if VLM polars are existing"""
-        if self.wing.vlm_data_available:
-            return self.app_model.cur_vlm_opPoint
-        else:
-            return None
-    
-
     @override
     def plot_title(self, **kwargs):
 
@@ -608,7 +600,7 @@ class Item_VLM_Panels (Item_Abstract):
         """ create and setup the artists of self"""
         
         self._add_artist (VLM_Panels_Artist     (self, lambda: self.planform, 
-                                                 opPoint_fn=lambda: self.cur_vlm_opPoint, 
+                                                 opPoint_fn=lambda: self.app_model.cur_vlm_opPoint,
                                                  show_legend=True))
         self._add_artist (VLM_Panels_Artist     (self, lambda: self.ref_planform, 
                                                  show_legend=True))
@@ -1235,7 +1227,9 @@ class Item_VLM_Polar (Item_Abstract):
     @override
     def _settings (self) -> dict:
         """ return dictionary of self settings"""
-        d = super()._settings()
+        # do not persist 'show' individually - it is driven jointly for all Item_VLM_Polar
+        # instances via show_polars/set_show_polars (see Diagram_Aero_Analysis)
+        d = {}
         toDict (d, "xyVars", (str(self.xVar), str(self.yVar)))
         return d
 
@@ -1243,7 +1237,7 @@ class Item_VLM_Polar (Item_Abstract):
     @override
     def _set_settings (self, d : dict):
         """ set settings of self from dict """
-        super()._set_settings(d)
+        # do not restore 'show' individually - see _settings
         xyVars = fromDict(d, 'xyVars', None)
         if xyVars is not None:
             self.set_xyVars (xyVars)
@@ -2062,9 +2056,15 @@ class Item_Wing_Performance (Item_Abstract):
     @override
     def plot_title(self, **kwargs):
 
-        polar_def = self.app_model.cur_polar_def
-        speed = polar_def.calc_v_for_chord (self.wing.planform.chord_root) if polar_def is not None else None
-        subtitle = f"Flight speed: {speed:.1f} m/s" if speed is not None else "Flight speed not available"
+        vlm_polar = self.app_model.cur_vlm_polar
+        if vlm_polar.is_T1:
+            speed = vlm_polar.vtas
+            subtitle = f"Flight speed: {speed:.1f} m/s" if speed is not None else "Flight speed not available"
+        elif vlm_polar.is_T2:
+            load = vlm_polar.t2_wing_load
+            subtitle = f"Wing load: {load:.1f} kg/m²" if load is not None else "Wing load not available"
+        else:
+            subtitle = "No VLM polar available"
         return super().plot_title (subtitle=subtitle, **kwargs)
 
     @override
@@ -2089,13 +2089,13 @@ class Item_Wing_Performance (Item_Abstract):
 
     def _format_polar_def (self, polar_def : Polar_Definition) -> str:
         """ format a polar definition for combobox like '400k N7 | 14,6m/s'"""
-        return polar_def.name_with_v (self.wing.planform.chord_root)
+        return polar_def.name_with_base (self.wing.planform.chord_root)
 
 
     @property
     def polar_def_list (self) -> list[str]:
         """ polar definitions as list of formatted strings for combobox"""
-        polar_defs = self.app_model.polar_definitions_T1
+        polar_defs = self.app_model.polar_definitions
         return [self._format_polar_def (polar_def) for polar_def in polar_defs]
 
 
@@ -2108,7 +2108,7 @@ class Item_Wing_Performance (Item_Abstract):
         
     def set_polar_def_name (self, new_polar_def_name): 
         """ set polar definition of wingSection at root by name"""
-        polar_defs = self.app_model.polar_definitions_T1
+        polar_defs = self.app_model.polar_definitions
         for polar_def in polar_defs:
             polar_def_name = self._format_polar_def (polar_def)
             if polar_def_name == new_polar_def_name: 
@@ -2125,12 +2125,12 @@ class Item_Wing_Performance (Item_Abstract):
 
             # Polar definition for root airfoil
             
-            Label    (l,r,c, colSpan=4, get=f"T1 polar of root section")
+            Label    (l,r,c, colSpan=4, get=f"Polar of root section")
             r += 1
             ComboBox (l,r,c, width=None, 
                         get=lambda: self.polar_def_name, set=self.set_polar_def_name,
                         options=lambda: self.polar_def_list,
-                        toolTip=lambda: f"Select the root-section T1 polar for wing performance.\n"
+                        toolTip=lambda: f"Select the root-section polar for wing performance.\n"
                                         f"Current: {self.polar_def_name or 'none'}")
             self._section_panel = Edit_Panel (layout=l, auto_height=True, 
                                               has_head    = True, title       = self.name,
@@ -3363,6 +3363,23 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
 
 
     @override
+    def _settings (self) -> dict:
+        """Return visibility settings shared by all polar items."""
+        d = super()._settings ()
+        toDict (d, "show_polars", self.show_polars)
+        return d
+
+
+    @override
+    def _set_settings (self, d: dict):
+        """Restore the shared polar visibility before child item settings."""
+        show_polars = fromDict (d, "show_polars", None)
+        if show_polars is not None:
+            self.set_show_polars (show_polars, silent=True)
+        super()._set_settings (d)
+
+
+    @override
     def showEvent (self, ev):
         """ QShowEvent - self becomes visible  - Tab switch or first time"""
 
@@ -3445,11 +3462,12 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
             l = QGridLayout()
             Button (l, 0, 0, text="OpPoint...", width=100,
                     set=self.export_opPoint,
-                    disable=lambda: not  self.app_model.cur_vlm_opPoint,
+                    disable=lambda: not self.app_model.cur_vlm_opPoint,
                     toolTip="Export the current VLM operating point as a CSV file.")
             Button (l, 1, 0, text="Polar...", width=100,
                     set=self.export_polar,
-                    disable=lambda: not (self.app_model.cur_vlm_polar and self.app_model.cur_vlm_polar.is_ready),
+                    disable=lambda: not (self.app_model.cur_vlm_polar_available and
+                                          self.app_model.cur_vlm_polar_available.is_ready),
                     toolTip="Export the current VLM polar as a CSV file.")
             l.setColumnStretch (2, 2)
             self._panel_export = Edit_Panel (title="Export", layout=l, auto_height=True,
@@ -3481,7 +3499,7 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
     def export_polar (self):
         """Save the current VLM polar as CSV."""
 
-        polar = self.app_model.cur_vlm_polar
+        polar = self.app_model.cur_vlm_polar_available
         if polar is None or not polar.is_ready:
             return
 
@@ -3500,14 +3518,14 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
         """ add a new polar definition"""
 
         # increase re number for the new polar definition
-        polar_defs_T1 = self.app_model.polar_definitions_T1
-        if polar_defs_T1:
-            new_polar_def  = deepcopy (polar_defs_T1[-1])
+        polar_defs = self.app_model.polar_definitions
+        if polar_defs:
+            new_polar_def  = deepcopy (polar_defs[-1])
             new_polar_def.set_is_mandatory (False)                  # parent could have been mandatory
             new_polar_def.set_re (new_polar_def.re + 100000)
             new_polar_def.set_active(True)
         else: 
-            new_polar_def = Polar_Definition()                      # create default T1 polar definition
+            new_polar_def = Polar_Definition()                      # create default polar definition
 
         self.wing.polar_definitions.append (new_polar_def)
 
@@ -3559,13 +3577,13 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
 
     def _format_polar_def (self, polar_def : Polar_Definition) -> str:
         """ format a polar definition for combobox like '400k N7 | 14,6m/s'"""
-        return polar_def.name_with_v (self.wing.planform.chord_root)
+        return polar_def.name_with_base (self.wing.planform.chord_root)
 
 
     @property
     def polar_def_list (self) -> list[str]:
         """ polar definitions as list of formatted strings for combobox"""
-        polar_defs = self.app_model.polar_definitions_T1
+        polar_defs = self.app_model.polar_definitions
         return [self._format_polar_def (polar_def) for polar_def in polar_defs]
 
 
@@ -3578,7 +3596,7 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
         
     def set_polar_def_name (self, new_polar_def_name): 
         """ set polar definition of wingSection at root by name"""
-        polar_defs = self.app_model.polar_definitions_T1
+        polar_defs = self.app_model.polar_definitions
         for polar_def in polar_defs:
             polar_def_name = self._format_polar_def (polar_def)
             if polar_def_name == new_polar_def_name: 
@@ -3617,7 +3635,7 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
 
     @property
     def show_level_flight (self) -> bool:
-        """ show level flight point in polar """
+        """Show the T1 level-flight or T2 flight-speed point."""
         artist : VLM_Polar_Artist = self._get_artist (VLM_Polar_Artist)[0] 
         return artist.show_level_flight if artist else False
 
@@ -3653,12 +3671,12 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
 
             # Polar definition for root airfoil
             
-            Label    (l,r,c, colSpan=4, get=f"T1 polar of root section")
+            Label    (l,r,c, colSpan=4, get=f"Polar of root section")
             r += 1
             ComboBox (l,r,c, width=None, 
                         get=lambda: self.polar_def_name, set=self.set_polar_def_name,
                         options=lambda: self.polar_def_list,
-                        toolTip=lambda: f"Select the root-section T1 polar for VLM analysis.\n"
+                        toolTip=lambda: f"Select the root-section polar for VLM analysis.\n"
                                         f"Current: {self.polar_def_name or 'none'}")
             ToolButton (l,r,c+1, icon=Icon.EDIT,   set=self._edit_polar_def, 
                         disable=lambda: not self.app_model.cur_polar_def,           
@@ -3703,17 +3721,40 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
             r += 1
             CheckBox (l,r,c, colSpan=4, text="Level flight point for ...",
                       get=lambda: self.show_level_flight, set=self.set_show_level_flight,
-                      toolTip="Show the level-flight point for the specified mass or wing loading.")
+                      hide=lambda: bool (self.app_model.cur_vlm_polar_available and
+                                         self.app_model.cur_vlm_polar_available.is_T2),
+                      toolTip="Show the T1 level-flight point for the specified mass or wing loading.")
             r += 1
             mass = FieldF   (l,r,c+1, lab="Mass", width=90, step=0.1, lim=(0.1, 100), dec=2, unit="kg",
-                        obj=lambda: self.wing, prop=Wing.mass, hide=lambda: not self.show_level_flight,
+                        obj=lambda: self.wing, prop=Wing.mass,
+                        hide=lambda: not self.show_level_flight or
+                                     bool (self.app_model.cur_vlm_polar_available and
+                                           self.app_model.cur_vlm_polar_available.is_T2),
                         toolTip="Set the aircraft mass used for the level-flight point.")
             mass.sig_changed.connect (self.refresh)        # refresh diagram
             r += 1
             load = FieldF   (l,r,c+1, lab="Wing Load", width=90, step=1, lim=(1, 500), dec=1, unit="g/dm²",
-                        obj=lambda: self.wing, prop=Wing.wing_loading, hide=lambda: not self.show_level_flight,
+                        obj=lambda: self.wing, prop=Wing.wing_loading,
+                        hide=lambda: not self.show_level_flight or
+                                     bool (self.app_model.cur_vlm_polar_available and
+                                           self.app_model.cur_vlm_polar_available.is_T2),
                         toolTip="Set the wing loading used for the level-flight point.")
             load.sig_changed.connect (self.refresh)        # refresh diagram
+            r += 1
+            CheckBox (l,r,c, colSpan=4, text="Flight speed point for ...",
+                      get=lambda: self.show_level_flight, set=self.set_show_level_flight,
+                      hide=lambda: not (self.app_model.cur_vlm_polar_available and
+                                        self.app_model.cur_vlm_polar_available.is_T2),
+                      toolTip="Show the T2 operating point at the specified flight speed.")
+            r += 1
+            speed = FieldF (l,r,c+1, lab="Speed", width=90, step=0.5, lim=(0.1, 200),
+                            dec=1, unit="m/s",
+                            obj=lambda: self.wing, prop=Wing.flight_speed,
+                            hide=lambda: not self.show_level_flight or
+                                         not (self.app_model.cur_vlm_polar_available and
+                                              self.app_model.cur_vlm_polar_available.is_T2),
+                            toolTip="Flight speed for the marked T2 operating point.")
+            speed.sig_changed.connect (self.refresh)
 
             r += 1
             CheckBox (l,r,c, colSpan=4, text="Delta to reference planform", fontSize=size.HEADER_SMALL,
@@ -3729,37 +3770,6 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
                                             switched_on = lambda: self.show_polars, 
                                             on_switched = lambda aBool: self.set_show_polars(aBool))
         return self._panel_polar 
-
-
-    # --- public slots ---------------------------------------------------
-
-
-    @override
-    def on_wingSection_changed (self):
-        """ slot to handle changed wing section data"""
-
-        # overridden to ensure new strak (-> airfoil polar) when wingSection changed 
-        if self.isVisible():
-            self.wing.planform.wingSections.do_strak()
-            super().refresh(also_viewRange=False)
-   
-        # overridden to ensure new strak (-> airfoil polar) when wingSection changed 
-        if self.isVisible():
-            self.wing.planform.wingSections.do_strak()
-            super().refresh(also_viewRange=False)
-
-
-    @override
-    def on_wingSection_selected (self):
-        """ slot to handle changed wing section data"""
-
-        # overridden to ensure new strak (-> airfoil polar) when wingSection changed 
-        if self.isVisible():
-            self.wing.planform.wingSections.do_strak()
-
-            # overridden to refresh only wingSection artist 
-            for artist in self._get_artist (WingSections_Artist):
-                artist.refresh ()
 
 
 
@@ -3835,34 +3845,6 @@ class Diagram_Paneling (Diagram_Abstract):
 
 
     # --- public slots ---------------------------------------------------
-
-
-    @override
-    def on_wingSection_changed (self):
-        """ slot to handle changed wing section data"""
-
-        # overridden to ensure new strak (-> airfoil polar) when wingSection changed 
-        if self.isVisible():
-            self.wing.planform.wingSections.do_strak()
-            super().refresh(also_viewRange=False)
-   
-        # overridden to ensure new strak (-> airfoil polar) when wingSection changed 
-        if self.isVisible():
-            self.wing.planform.wingSections.do_strak()
-            super().refresh(also_viewRange=False)
-
-
-    @override
-    def on_wingSection_selected (self):
-        """ slot to handle changed wing section data"""
-
-        # overridden to ensure new strak (-> airfoil polar) when wingSection changed 
-        if self.isVisible():
-            self.wing.planform.wingSections.do_strak()
-
-            # overridden to refresh only wingSection artist 
-            for artist in self._get_artist (WingSections_Artist):
-                artist.refresh ()
 
 
     def _hint_trapezoidal_export (self, title: str):
@@ -4245,9 +4227,9 @@ class Panel_Polar_Defs (Edit_Panel):
                             toolTip="Show/Hide this polar in diagram")  
             w.sig_changed.connect (self._on_polar_def_changed)
 
-            Field      (l,r,c+1, width=(80,None), get=lambda p=polar_def: p.name_with_v(self.chord),
+            Field      (l,r,c+1, width=(80,None), get=lambda p=polar_def: p.name_with_base(self.chord),
                         click_disabled=lambda p=polar_def: self.edit_polar_def(polar_def=p),
-                        toolTip=lambda p=polar_def: f"{p.name_with_v(self.chord)}\n"
+                        toolTip=lambda p=polar_def: f"{p.name_with_base(self.chord)}\n"
                                                     "Click to edit this polar definition.")
 
             # either tool buttons 

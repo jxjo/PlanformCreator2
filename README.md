@@ -33,7 +33,7 @@ For an introduction to the new features, their background and interactive demos,
 * Calculate wing drag and estimate glide performance
 * Evaluate wing pitching moment
 * Compare performance with a reference wing to assess design changes
-* Export the wing's panel mesh and airfoils to Xflr5 and FLZ_vortex for further analysis
+* Export the wing's panel mesh and airfoils to Xflr5, flow5 and FLZ_vortex for further analysis
 
 The built-in analysis supports wing design exploration and comparison; it is not a complete aircraft-performance prediction.
 
@@ -216,11 +216,11 @@ Paneling prepares the designed wing for aerodynamic calculation by dividing its 
 
 The mesh is a discretized representation of the wing, separate from the parametric planform. Its type and resolution determine how closely it follows the designed geometry and how finely the aerodynamic calculation resolves the wing. Paneling settings can therefore be adjusted without changing the design itself.
 
-PC2 provides two mesh types: **Trapezoidal** and **Smooth**. Both are available for built-in wing analysis; export to Xflr5 and FLZ_vortex requires a trapezoidal mesh.
+PC2 provides two mesh types: **Trapezoidal** and **Smooth**. Both are available for built-in wing analysis; Xflr5, flow5 and FLZ_vortex exports use the trapezoidal mesh.
 
 ### Trapezoidal Mesh
 
-A trapezoidal mesh connects wing sections with straight leading and trailing edges. It directly represents trapezoidal planforms and provides the mesh structure required by Xflr5 and FLZ_vortex.
+A trapezoidal mesh connects wing sections with straight leading and trailing edges. It directly represents trapezoidal planforms and provides the mesh structure required by Xflr5, flow5 and FLZ_vortex.
 
 For Bezier-based planforms, this approximation can deviate significantly from the curved outline if too few sections are used. Set the chordwise (x) and spanwise (y) panel counts and distributions, then refine the mesh to reduce these geometric deviations.
 
@@ -242,7 +242,7 @@ Set the number and distribution of panels along the chord (x) and across the spa
 
 <img src="./images/panelling_smooth.png" width="800" />
 
-Smooth meshes cannot be exported to Xflr5 or FLZ_vortex, as these tools require trapezoidal meshes. Use a trapezoidal mesh when preparing an external analysis.
+Exports always use the trapezoidal mesh, even when the Smooth mesh is selected. Switch to Trapezoidal to inspect and adjust the mesh that will be exported.
 
 ### Mesh Optimization
 
@@ -259,6 +259,13 @@ These settings affect the analysis mesh, not the designed planform. The mesh is 
 PC2 exports the trapezoidal mesh definition and automatically generates the intermediate airfoils needed at its sections. The export provides the wing geometry and airfoils; flight conditions and aircraft setup are configured in Xflr5.
 
 See [the short description](doc/PC2_export_to_Xflr5.md) for details.
+
+
+### Export to flow5
+
+PC2 exports a flow5 plane containing the trapezoidal wing and the required airfoils. The plane has the same name as the wing; no fuselage, elevator or fin is added. Import the exported airfoil `.dat` files into flow5 first, then import the plane XML file. Configure the aircraft and analysis in flow5.
+
+See [the short description](doc/PC2_export_to_flow5.md) for details.
 
 
 ### Export to FLZ_vortex
@@ -305,7 +312,7 @@ Setting the angle of attack to its automatically determined maximum highlights t
 
 Show the chord distribution alongside the aerodynamic results to adjust it interactively and assess how the loading and critical regions move. This makes it possible to refine the planform for the intended stall progression, for example by reducing the tendency toward tip stall.
 
-The current operating point can be exported as a CSV report containing overall wing results and spanwise data, including lift, drag, moment and effective angles of attack.
+The current operating point can be exported as a CSV file with one row per wing stripe. Program, plane and polar name as well as the overall wing results are written in columns, so the file is a plain table. Spanwise data include lift, drag, moment and effective angles of attack.
 
 ### Wing Polar
 
@@ -314,6 +321,8 @@ A wing polar combines operating points over a range of angles of attack at the c
 Different variable combinations reveal different aspects of performance: `CL` versus `CD` shows the drag polar, while `CL/CD` versus `CL` shows where the wing achieves its best glide ratio. Pitching-moment results describe how the wing's moment varies over the operating range. Airfoil and induced drag contributions are shown separately to understand what limits performance.
 
 Optional **key performance indicators** mark characteristic values such as maximum `CL`, minimum `CD` and maximum `CL/CD`, depending on the selected diagram. A level-flight point can also be shown for a specified mass or wing loading, identifying the operating point where wing lift balances weight at the selected speed.
+
+The wing polar can be exported as a CSV file with one row per operating point. Program, plane and polar name are written in columns, so the file is a plain table which can be used directly in Excel or other tools. Operating points close to stall, where the airfoil polars no longer provide drag and moment, are not exported.
 
 <img src="images/vlm_wing_polar.png" width="600" />
 

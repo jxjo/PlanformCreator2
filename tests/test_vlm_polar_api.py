@@ -1,10 +1,11 @@
 """
-Tests for VLM_Polar's public API: is_T1/is_T2, t2_wing_load, cl_level_flight.
+Tests for VLM_Polar's public API: is_T1/is_T2 and flight-point interpolation.
 """
 
 import unittest
 
 from airfoileditor.model.polar_set import load_from_re_sqrt
+from planformcreator2.model.VLM_wing import VLM_Var
 
 from vlm_fixtures import real_t1_polar, real_t2_polar
 
@@ -38,9 +39,16 @@ class TestVLMPolarApi (unittest.TestCase):
         self.assertEqual (first, second)
 
 
-    def test_cl_level_flight_is_none_for_t2 (self):
-        """cl_level_flight is a T1-only concept - a T2 opPoint already satisfies L=W
+    def test_t1_cl_level_flight_is_none_for_t2 (self):
+        """t1_cl_level_flight is a T1-only concept - a T2 opPoint already satisfies L=W
         by construction (see VLM_OpPoint.q_dyn)."""
         polar = real_t2_polar ()
 
-        self.assertIsNone (polar.cl_level_flight)
+        self.assertIsNone (polar.t1_cl_level_flight)
+
+
+    def test_flight_point_dispatches_for_t1_and_t2 (self):
+        t2 = real_t2_polar ()
+        xy_vars = (VLM_Var.WING_ALPHA, VLM_Var.WING_CL)
+
+        self.assertEqual (t2.flight_point_vars (xy_vars), (None, None))

@@ -17,9 +17,106 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from airfoileditor.model.polar_set import Polar, Polar_Definition, Polar_Interpolated, var
-from planformcreator2.model.VLM_wing import VLM_Polar, VLM_Section_Polar
+from airfoileditor.model.polar_set import Polar, Polar_Definition, Polar_Interpolated, _compute_pre_stall_branch, var
+from planformcreator2.model.VLM_wing import (POLAR_T1_STEP, VLM_OpPoint, VLM_Polar,
+                                            VLM_Section_Polar)
 
+
+class TestVLMStripePolarResolution (unittest.TestCase):
+
+    def test_t2_resolves_each_section_once_from_global_wing_cl (self):
+        polar = object.__new__ (VLM_Polar)
+        section_polars = [Mock (nominal_re=400_000.0),
+                          Mock (nominal_re=200_000.0)]
+        for section_polar in section_polars:
+            section_polar.polar_at_wing_cl.return_value = object()
+
+        polar._airfoil_polar_sections = section_polars
+        polar._airfoil_polar_sections_normal = section_polars
+        polar.vlm_wing = SimpleNamespace (
+            sections=[SimpleNamespace (c=200.0), SimpleNamespace (c=100.0)],
+            sections_y=np.array ([0.0, 1.0]),
+            stripes_y=np.array ([0.1, 0.5, 0.9]),
+            stripes_chord=np.array ([0.19, 0.15, 0.11]))
+
+        with patch ('planformcreator2.model.VLM_wing.Polar_Interpolated',
+                    side_effect=lambda *args: args):
+            stripe_polars = polar._build_airfoil_polar_stripes (
+                is_vlm=True, wing_cl=0.64)
+
+        self.assertEqual (len (stripe_polars), 3)
+        for section_polar in section_polars:
+            section_polar.polar_at_wing_cl.assert_called_once_with (0.64)
+
+
+class TestVLMOpPointResponseLimits (unittest.TestCase):
+
+    @staticmethod
+    def _section_polar (cl_min, cl_max):
+        airfoil_polar = SimpleNamespace (
+            alpha=np.array ([0.0, 1.0, 2.0]),
+            cl=np.array ([0.0, 0.5, 1.0]),
+            min_cl=SimpleNamespace (cl=cl_min),
+            max_cl=SimpleNamespace (cl=cl_max))
+        section_polar = Mock ()
+        section_polar.polar_at_wing_cl.return_value = airfoil_polar
+        return section_polar
+
+
+    def test_response_limits_cover_both_vlm_and_normal_polars (self):
+        vlm_sections = [self._section_polar (-1.0, 1.2),
+                        self._section_polar (-0.9, 1.1)]
+        normal_sections = [self._section_polar (-0.5, 1.0),
+                           self._section_polar (-0.2, 1.3)]
+        polar = SimpleNamespace (
+            is_T2=False,
+            _use_normal_polar_alpha0=False,
+            airfoil_polar_sections=vlm_sections,
+            airfoil_polar_sections_normal=normal_sections)
+        wing = SimpleNamespace (
+            stripes_y=np.array ([0.25, 0.75]),
+            sections_y=np.array ([0.0, 1.0]),
+            sections_chord=np.array ([1.0, 0.5]),
+            stripes_chord=np.array ([0.875, 0.625]))
+        op_point = object.__new__ (VLM_OpPoint)
+        op_point.polar = polar
+        op_point.polar.vlm_wing = wing
+
+        _, cl_min, cl_max = op_point._airfoil_response_at_stripes (
+            np.array ([1.0, 1.0]), wing_cl=0.6)
+
+        np.testing.assert_allclose (cl_min, [-0.425, -0.275])
+        np.testing.assert_allclose (cl_max, [1.025, 1.075])
+        for section in vlm_sections + normal_sections:
+            section.polar_at_wing_cl.assert_called_once_with (0.6)
+
+
+    def test_normal_polar_mode_changes_only_alpha0_source (self):
+        vlm = self._section_polar (-1.0, 1.2)
+        normal = self._section_polar (-0.5, 1.0)
+        vlm.polar_at_wing_cl.return_value.cl = np.array ([0.0, 0.5, 1.0])
+        normal.polar_at_wing_cl.return_value.cl = np.array ([0.0, 0.7, 1.4])
+
+        polar = SimpleNamespace (
+            is_T2=False,
+            _use_normal_polar_alpha0=True,
+            airfoil_polar_sections=[vlm, vlm],
+            airfoil_polar_sections_normal=[normal, normal])
+        wing = SimpleNamespace (
+            stripes_y=np.array ([0.25, 0.75]),
+            sections_y=np.array ([0.0, 1.0]),
+            sections_chord=np.array ([1.0, 0.5]),
+            stripes_chord=np.array ([0.875, 0.625]))
+        op_point = object.__new__ (VLM_OpPoint)
+        op_point.polar = polar
+        polar.vlm_wing = wing
+
+        alpha0, cl_min, cl_max = op_point._airfoil_response_at_stripes (
+            np.array ([1.0, 1.0]), wing_cl=0.6)
+
+        np.testing.assert_allclose (alpha0, 1.0 - 0.7 / 0.1097)
+        np.testing.assert_allclose (cl_min, 0.02 * 0 + -0.5)
+        np.testing.assert_allclose (cl_max, 1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -44,7 +141,7 @@ class TestVLMSectionReRange (unittest.TestCase):
         re_lower, re_upper = VLM_Polar._section_re_range (root, 1.0, cl_max=1.3)
 
         self.assertAlmostEqual (re_lower, 500_000.0 / math.sqrt (1.3))
-        self.assertAlmostEqual (re_upper, 500_000.0 / math.sqrt (0.05))
+        self.assertAlmostEqual (re_upper, 500_000.0 / math.sqrt (Polar_Definition.VAL_RANGE_CL_T2[0]))
         self.assertLess (re_lower, re_upper)
 
 
@@ -87,7 +184,7 @@ class TestVLMBootstrapClMax (unittest.TestCase):
 
     def _polar_set (self, bootstrap_polar):
         polar_set = Mock ()
-        polar_set.ensure_re_values = Mock (return_value=[bootstrap_polar])
+        polar_set.ensure_polar = Mock (return_value=bootstrap_polar)
         polar_set.load_or_generate_polars = Mock ()
         return polar_set
 
@@ -105,8 +202,7 @@ class TestVLMBootstrapClMax (unittest.TestCase):
 
         VLM_Polar._bootstrap_cl_max (polar_set, self.root_polar_def)
 
-        polar_set.ensure_re_values.assert_called_once_with (
-            self.root_polar_def, [self.root_polar_def.re])
+        polar_set.ensure_polar.assert_called_once_with (self.root_polar_def)
 
 
     def test_still_generating_returns_none (self):
@@ -167,11 +263,10 @@ class TestVLMBootstrapClMax (unittest.TestCase):
 
         VLM_Polar._bootstrap_cl_max (polar_set, self.root_polar_def, is_vlm=True)
 
-        requested_def, re_values = polar_set.ensure_re_values.call_args.args
+        requested_def, = polar_set.ensure_polar.call_args.args
         self.assertTrue (requested_def.is_VLM_polar)
         self.assertEqual (requested_def.xtript, Polar_Definition.XTRIP_VLM)
         self.assertEqual (requested_def.xtripb, Polar_Definition.XTRIP_VLM)
-        self.assertEqual (re_values, [self.root_polar_def.re])
         self.assertFalse (self.root_polar_def.is_VLM_polar)    # the original def is left untouched
 
 
@@ -305,7 +400,10 @@ class TestVLMPolarAlphaMax (unittest.TestCase):
     def test_generation_refines_past_warning_and_skips_initial_lower_limit (self):
         self.polar.generate_polar ()
         self.assert_boundary (self.polar.opPoints[-1])
-        self.assertEqual (self.evaluated.count (10.25), 1)
+        # the coarse scan's first point past self.limit must be queried only once - the
+        # following bisection refinement must reuse it, not re-evaluate it
+        first_over_limit = min (alpha for alpha in self.evaluated if alpha > self.limit)
+        self.assertEqual (self.evaluated.count (first_over_limit), 1)
         self.assertTrue (self.polar._is_polar_generated)
         evaluated = list (self.evaluated)
         self.polar.generate_polar ()
@@ -314,7 +412,8 @@ class TestVLMPolarAlphaMax (unittest.TestCase):
 
     def test_generation_honors_scan_cap_without_crossing (self):
         self.polar.generate_polar (alpha_start=9.0, alpha_max=10.0)
-        self.assertEqual (self.evaluated, [9.0, 9.25, 9.5, 9.75])
+        expected = [round (float (alpha), 2) for alpha in np.arange (9.0, 10.0, POLAR_T1_STEP)]
+        self.assertEqual (self.evaluated, expected)
         self.assertTrue (self.polar._is_polar_generated)
 
 
@@ -352,10 +451,11 @@ class TestVLMPolarAlphaMax (unittest.TestCase):
         self.error_alpha = 10.12
         self.assertIsNone (self.polar._find_alpha_max (
             self.polar.opPoint_at (10.0), self.polar.opPoint_at (10.25)))
-        self.error_alpha = 9.5
+        # the second point the coarse scan would evaluate - must trigger the vlm-error abort
+        self.error_alpha = round (9.0 + POLAR_T1_STEP, 2)
         self.polar.generate_polar (alpha_start=9.0)
         self.assertFalse (self.polar._is_polar_generated)
-        self.assertNotIn (9.5, self.polar._opPoints_dict)
+        self.assertNotIn (self.error_alpha, self.polar._opPoints_dict)
 
 
     def test_missing_point_aborts_search_and_generation (self):
@@ -375,7 +475,7 @@ class TestVLMPolarAlphaMax (unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
-# VLM_Section_Polar.polar_at_cl - Re<->cl convergence proof (synthetic log-linear grid)
+# VLM_Section_Polar.polar_at_wing_cl - Re<->wing CL convergence proof
 # ---------------------------------------------------------------------------
 
 _A, _B = 0.3, 0.05
@@ -399,6 +499,7 @@ def _make_polar (re: float) -> SimpleNamespace:
         cd=0.01 + 0.0 * alpha, cm=-0.02 + 0.0 * alpha)
     polar._values = {var.ALPHA: alpha, var.CL: cl, var.CD: polar.cd, var.CM: polar.cm}
     polar._ofVar = lambda polar_var: Polar._ofVar (polar, polar_var)
+    polar._pre_stall_branch = _compute_pre_stall_branch (polar)
     return polar
 
 
@@ -434,7 +535,7 @@ class TestPolarInterpolatedReproducesLogLinearSource (unittest.TestCase):
 
 
 class TestOpPointReIteration (unittest.TestCase):
-    """Validates VLM_Section_Polar.polar_at_cl()'s role in VLM_OpPoint's Re<->cl iteration."""
+    """Validates VLM_Section_Polar.polar_at_wing_cl()'s role in the Re/CL iteration."""
 
     def setUp (self):
         self.grid = [_make_polar (re) for re in _GRID_RE]
@@ -454,10 +555,10 @@ class TestOpPointReIteration (unittest.TestCase):
 
     def _iterate (self, n_iterations: int, cl_start: float = 1.0) -> tuple[float, float]:
         """Mirrors what VLM_OpPoint._airfoil_response_at_stripes does per pass: resolve
-        polar_at_cl(cl), read cl back off it at the fixed test alpha, repeat."""
+        polar_at_wing_cl(cl), read cl back off it at the fixed test alpha, repeat."""
         cl = cl_start
         for _ in range (n_iterations):
-            polar = self.section_polar.polar_at_cl (cl)
+            polar = self.section_polar.polar_at_wing_cl (cl)
             cl = np.interp (_TEST_ALPHA, polar.alpha, polar.cl)
         return self.section_polar.last_re_target, cl
 
@@ -492,8 +593,8 @@ class TestOpPointReIteration (unittest.TestCase):
                 self.assertAlmostEqual (cl_final, cl_star, places=5)
 
 
-    def test_t1_polar_at_cl_does_not_iterate_re_is_fixed_by_geometry (self):
-        """For T1, polar_at_cl() must ignore cl entirely (Re depends only on section.cn)."""
+    def test_t1_polar_at_wing_cl_does_not_iterate_re_is_fixed_by_geometry (self):
+        """For T1, polar_at_wing_cl() must ignore cl entirely."""
         root_polar_def_t1 = Polar_Definition ()
         root_polar_def_t1.set_re (_NOMINAL_RE)
         vlm_polar_t1 = object.__new__ (VLM_Polar)
@@ -509,4 +610,4 @@ class TestOpPointReIteration (unittest.TestCase):
         section_polar = VLM_Section_Polar (vlm_polar_t1, section)
 
         for cl in (0.1, 0.9, 1.5):
-            self.assertIs (section_polar.polar_at_cl (cl), fixed_polar)
+            self.assertIs (section_polar.polar_at_wing_cl (cl), fixed_polar)

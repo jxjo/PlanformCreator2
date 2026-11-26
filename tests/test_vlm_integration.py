@@ -61,7 +61,7 @@ class TestVLMT2Integration (unittest.TestCase):
         self.assertTrue (polar.is_T2)
         self.assertGreater (len (polar.opPoints), 3)                   # some leading alphas are invalid for T2, skipped
 
-        wing_area = polar.vlm_wing.wing_area
+        wing_area = polar.vlm_wing.wing_area_panels
         weight    = polar.t2_wing_load * wing_area * 9.81
 
         vtas_values     = []

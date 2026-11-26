@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from .wing import Wing
 
 logger = logging.getLogger(__name__)
-# logger.setLevel(logging.DEBUG)
+logger.setLevel(logging.DEBUG)
 
 # ---- Typing -------------------------------------
 
@@ -1135,7 +1135,7 @@ class WingSection :
         file = self.get_airfoil_file (pathFileName = fromDict (dataDict, "airfoil", None), workingDir=self.workingDir)
         self.set_airfoil_by_file (file)                # ensure normalized (copied to airfoils dir if needed)
 
-        self._strak_info = None                             # keep info of strak 
+        self._strak_info: tuple[Airfoil, Airfoil, float] | None = None
 
 
     def __repr__(self) -> str:
@@ -1900,6 +1900,7 @@ class WingSections (list [WingSection]):
         has_been_straked = False
 
         if not section.airfoil.isBlendAirfoil:
+            section._strak_info = None
             return has_been_straked
 
         self._planform._wing.create_tmp_dir()
@@ -1928,19 +1929,16 @@ class WingSections (list [WingSection]):
 
         blendBy = round (blendBy,2)                             # ensure 1% steps 
 
-        # was it already straked? - skip 
+        strak_info = (left, right, blendBy)
 
-        strak_info = f"{left.name}{right.name}{blendBy}"
-
-        if section._strak_info != strak_info:
+        if (section._strak_info != strak_info or
+            (blendBy > 0.0 and geometry_class is not None and type (airfoil.geo) is not geometry_class)):
 
             if blendBy > 0.0:
 
                 airfoil.do_blend (left, right, blendBy, geometry_class)
 
                 mods = airfoil.geo.modifications_as_label
-                has_been_straked = True
-
                 name = f"{self._planform.wing.STRAK_AIRFOIL_NAME} {left.fileName_stem}{mods}" # build long unique name  
                 airfoil.set_name     (name, reset_original=True)  
 
@@ -1955,6 +1953,9 @@ class WingSections (list [WingSection]):
                 airfoil.set_isBlendAirfoil (True)
 
             airfoil.set_polarSet (Polar_Set (airfoil, polar_def=polar_defs, re_scale=section.cn))
+
+            has_been_straked = True
+            section._strak_info = strak_info
 
             logger.debug (f"{self} section {section} strak info: {strak_info}")
 
@@ -2030,16 +2031,13 @@ class WingSections (list [WingSection]):
 
     def reset_strak (self): 
         """
-        reset all straked airfoil e.g. after airfoil for a section selected
-            or section removed
+        mark self as needing a strak re-check (e.g. after airfoil for a section selected
+        or section removed) - the actual per-section re-blend decision is made by
+        do_strak_section (comparing freshly computed strak_info), so this must not
+        eagerly discard a section's current (possibly still valid) straked airfoil and
+        its polarSet (e.g. an already generated T2 Re grid)
         """
-
-        for section in self:
-            if section.airfoil.isBlendAirfoil: 
-
-                section.set_strak_airfoil ()
-                self._strak_done    = False 
-                section._strak_info = None
+        self._strak_done = False
 
 
     @property
@@ -2195,8 +2193,14 @@ class WingSections (list [WingSection]):
         return None
 
 
-    def refresh_polar_sets (self, reset=True):
-        """ refresh polar set of wingSections airfoil"""
+    def refresh_polar_sets (self, reset=False):
+        """
+        Refresh polar set of wingSections airfoil - updates each airfoil's existing
+        Polar_Set in place (see Polar_Set.update_polar_defs) so it stays the single,
+        persistent owner of its polars, including any helper polars (e.g. T2 Re-grid
+        brackets) that aren't part of wing.polar_definitions. reset=True forces a
+        fresh Polar_Set instead (e.g. when the airfoil itself just changed).
+        """
 
         polar_defs = self._planform.wing.polar_definitions
 
@@ -2204,15 +2208,11 @@ class WingSections (list [WingSection]):
             airfoil = section.airfoil
             if airfoil :
                 airfoil_polarSet : Polar_Set = airfoil.polarSet
-                actual_polarSet = Polar_Set (airfoil, polar_def=polar_defs, re_scale=section.cn)
 
                 if reset or not airfoil_polarSet:
-                    # create new, fresh polarSet
-                    airfoil.set_polarSet (actual_polarSet)
-                
-                elif not airfoil_polarSet.is_equal_to (actual_polarSet) :
-                    # create new, fresh polarSet
-                    airfoil.set_polarSet (actual_polarSet)
+                    airfoil.set_polarSet (Polar_Set (airfoil, polar_def=polar_defs, re_scale=section.cn))
+                else:
+                    airfoil_polarSet.update_polar_defs (polar_defs, re_scale=section.cn)
 
 
         

@@ -127,15 +127,15 @@ class App_Model (QObject):
         after changing wing or polar data to ensure the current polar def is consistent."""
 
         # all fine
-        if self._cur_polar_def in self.polar_definitions_T1:
+        if self._cur_polar_def in self.polar_definitions:
             return 
 
-        # current doesn't exist, take first available T1 polar definition
-        if self.polar_definitions_T1:
-            self._cur_polar_def = self.polar_definitions_T1[0]
+        # current doesn't exist, take first available polar definition
+        if self.polar_definitions:
+            self._cur_polar_def = self.polar_definitions[0]
         else:
             self._cur_polar_def = None
-            logger.warning (f"{self}: no T1 polar definitions available")
+            logger.warning (f"{self}: no polar definitions available")
 
         if self.vlm_alpha_fixed_to_max:
             self._cur_vlm_alpha = None
@@ -406,7 +406,7 @@ class App_Model (QObject):
 
     @property
     def cur_polar_def (self) -> Polar_Definition:
-        """ selected T1 polar definition of wingSection at root"""
+        """ selected polar definition of wingSection at root"""
 
         # ensure that the current polar definition is valid
         self._ensure_cur_polar_def()
@@ -417,7 +417,7 @@ class App_Model (QObject):
     def set_cur_polar_def (self, polar_def : Polar_Definition):
         """ set selected polar definition of wingSection at root"""
 
-        if polar_def in self.polar_definitions_T1:
+        if polar_def in self.polar_definitions:
             if polar_def != self._cur_polar_def:
                 self._cur_polar_def = polar_def
                 logger.debug (f"{self} set cur_polar_def to {polar_def}")
@@ -431,10 +431,10 @@ class App_Model (QObject):
  
 
     @property
-    def polar_definitions_T1 (self) -> list[Polar_Definition]:
-        """ available T1 polar definitions of wingSection at root"""
+    def polar_definitions (self) -> list[Polar_Definition]:
+        """ available polar definitions of wingSection at root"""
 
-        return [polar_def for polar_def in self.wing.polar_definitions if polar_def.type == polarType.T1]
+        return self.wing.polar_definitions 
 
     @property
     def cur_vlm_polar (self) -> VLM_Polar:
@@ -444,6 +444,15 @@ class App_Model (QObject):
             return self.wing.vlm_wing.polar_at (self.cur_polar_def)
         else:
             return None
+
+
+    @property
+    def cur_vlm_polar_available (self) -> VLM_Polar | None:
+        """Current VLM polar if available, without creating or loading it."""
+        if not self.wing.vlm_data_available or not self.cur_polar_def:
+            return None
+        return self.wing.vlm_wing.existing_polar_at (self.cur_polar_def)
+
 
     @property
     def cur_vlm_alpha (self) -> float:
@@ -475,14 +484,15 @@ class App_Model (QObject):
             self.sig_vlm_changed.emit()
 
     @property
-    def cur_vlm_opPoint (self) -> VLM_OpPoint:
+    def cur_vlm_opPoint (self) -> VLM_OpPoint | None:
         """ current VLM operating point based on alpha """
 
-        # sanity - airfoils must be straked  - 
-        if self.cur_vlm_polar and self.wing.planform.wingSections.strak_done:
-            return self.cur_vlm_polar.opPoint_at (self.cur_vlm_alpha)
-        else:
+        # Do not create a VLM polar/wing while consumers only inspect availability.
+        polar = self.cur_vlm_polar_available
+        if polar is None or not self.wing.planform.wingSections.strak_done:
             return None
+
+        return polar.opPoint_at (self.cur_vlm_alpha)
 
 
     @property
@@ -585,8 +595,9 @@ class App_Model (QObject):
         if len(polar_defs) == 1 and not polar_defs[0].active:
             polar_defs[0].set_active(True)
 
-        # as polar definitions could have changed, ensure a new initialized polarSet of airfoils
-        self.wing.planform.wingSections.refresh_polar_sets (reset=True)
+        # polar definitions could have changed - sync each airfoil's Polar_Set in place
+        # (keeps unrelated helper polars, e.g. a T2 Re-grid, intact - see refresh_polar_sets)
+        self.wing.planform.wingSections.refresh_polar_sets (reset=False)
 
         self._ensure_cur_polar_def()
 
@@ -597,6 +608,8 @@ class App_Model (QObject):
 
     def notify_planform_changed (self):
         """ notify self that planform changed """
+
+        self.wing.planform.wingSections.reset_strak ()
 
         # if there is a reference wing, we have to reset its vlm_wing to be recalculated
         self.notify_ref_wing_changed(silent=True)
@@ -615,6 +628,7 @@ class App_Model (QObject):
             self.notify_planform_changed ()
             
         else:
+            self.wing.planform.wingSections.reset_strak ()
             # inform diagram
             self.sig_wingSection_changed.emit()
             # just handle new paneling

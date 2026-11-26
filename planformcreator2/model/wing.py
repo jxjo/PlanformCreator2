@@ -139,6 +139,7 @@ class Wing:
         self._description           = p.get ("description", "This is just an example planform.\nUse 'New' to select another template.")
         self._fuselage_width        = p.get ("fuselage_width", 80.0)
         self._mass                  = p.get ("mass", None)
+        self._flight_speed          = p.get ("flight_speed", 25.0)
         self._halfspan              = p.get ("halfspan", 1200.0)
         self._chord_root            = p.get ("chord_root", 200.0)
         self._sweep_angle           = p.get ("sweep_angle", 0.0)
@@ -218,6 +219,7 @@ class Wing:
         p.set ("fuselage_width",     self._fuselage_width) 
         if self._mass is not None:
             p.set ("mass",            self._mass)
+        p.set ("flight_speed",       self._flight_speed)
         p.set ("airfoil_use_nick",   self._airfoil_use_nick)
         p.set ("airfoil_nick_prefix",self._airfoil_nick_prefix) 
         p.set ("airfoil_nick_base",  self._airfoil_nick_base) 
@@ -534,6 +536,18 @@ class Wing:
             wing_area_mm2, _, _, _, _ = self.wing_data()
             if wing_area_mm2 > 0:
                 self._mass = aVal * wing_area_mm2 / (1000.0 * 10_000.0)
+
+
+    @property
+    def flight_speed (self) -> float:
+        """User-selected target flight speed [m/s]."""
+        return self._flight_speed
+
+
+    def set_flight_speed (self, aVal: float):
+        """Set the target flight speed [m/s]."""
+        if aVal is not None:
+            self._flight_speed = clip (aVal, 0.1, 200.0)
 
 
     @property

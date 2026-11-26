@@ -23,6 +23,37 @@ class TestVLMWingPolarApi (unittest.TestCase):
         self.template.set_ncrit (9.0)
 
 
+    def test_aerodynamic_reference_properties_use_panel_area (self):
+        span = self.vlm_wing._wing.planform.span * 2.0 / 1000.0
+        panel_area = self.vlm_wing.wing_area_panels
+
+        self.assertAlmostEqual (self.vlm_wing.wing_ar, span**2 / panel_area)
+        self.assertAlmostEqual (
+            self.vlm_wing.wing_loading,
+            self.vlm_wing._wing.mass * 9.80665 / panel_area)
+
+
+    def test_wing_flight_speed_defaults_and_updates (self):
+        wing = self.vlm_wing._wing
+
+        self.assertEqual (wing.flight_speed, 25.0)
+
+        wing.set_flight_speed (33.4)
+        self.assertEqual (wing.flight_speed, 33.4)
+
+        wing.set_flight_speed (-1.0)
+        self.assertEqual (wing.flight_speed, 0.1)
+
+
+    def test_wing_flight_speed_is_saved (self):
+        wing = self.vlm_wing._wing
+        wing.set_flight_speed (31.7)
+
+        saved = wing._save ()
+
+        self.assertEqual (saved.get ("flight_speed"), 31.7)
+
+
     def test_polar_T1_at_derives_re_from_vtas (self):
         vlm_polar = self.vlm_wing.polar_T1_at (20.0, self.template)
 
@@ -54,7 +85,7 @@ class TestVLMWingPolarApi (unittest.TestCase):
     def test_name_shows_wing_load_for_a_t2_polar (self):
         vlm_polar = self.vlm_wing.polar_T2_at (8.0, self.template)       # 8.0 kg/m² - typical model wing load
 
-        self.assertEqual (vlm_polar.name, "T2-8.0")
+        self.assertEqual (vlm_polar.name, "T2-80.0")
 
 
     def test_polar_at_uses_the_root_polar_def_as_is (self):
@@ -73,6 +104,17 @@ class TestVLMWingPolarApi (unittest.TestCase):
         vlm_polar = self.vlm_wing.polar_at (root_polar_def)
 
         self.assertEqual (vlm_polar._root_polar_def.type, polarType.T2)
+
+
+    def test_existing_polar_at_does_not_create_a_polar (self):
+        root_polar_def = Polar_Definition ({'type': 'T2', 're': 200_777.0})
+
+        self.assertIsNone (self.vlm_wing.existing_polar_at (root_polar_def))
+        self.assertEqual (self.vlm_wing._polars, [])
+
+        vlm_polar = self.vlm_wing.polar_at (root_polar_def)
+
+        self.assertIs (self.vlm_wing.existing_polar_at (root_polar_def), vlm_polar)
         self.assertEqual (vlm_polar._root_polar_def.re, 200_777.0)
 
 

@@ -5,8 +5,9 @@ from unittest.mock import Mock
 
 import numpy as np
 
-from airfoileditor.model.polar_set import Polar, Polar_Definition, var
-from planformcreator2.model.VLM_wing import VLM_Polar, VLM_Section_Polar, RE_TOLERANCE
+from airfoileditor.model.polar_set import Polar, Polar_Definition, _compute_pre_stall_branch, var
+from planformcreator2.model.VLM_wing import (
+    T2_GRID_ALPHA_STEP, VLM_Polar, VLM_Section_Polar, RE_TOLERANCE)
 
 
 
@@ -26,6 +27,7 @@ def _make_grid_polar(re, isLoaded=True, error=False):
         alpha=alpha, cl=cl, cd=.02 + .001 * alpha, cm=-.05 + .002 * alpha)
     polar._values = {var.ALPHA: polar.alpha, var.CL: polar.cl, var.CD: polar.cd, var.CM: polar.cm}
     polar._ofVar = lambda polar_var: Polar._ofVar(polar, polar_var)
+    polar._pre_stall_branch = _compute_pre_stall_branch(polar)
     return polar
 
 
@@ -73,12 +75,12 @@ class TestVLMSectionPolarT1(unittest.TestCase):
         self.assertIs(section_polar.polar_at(999_999.0), self.matching)
 
 
-    def test_polar_at_cl_ignores_cl_for_t1_same_as_polar_at(self):
+    def test_polar_at_wing_cl_ignores_cl_for_t1_same_as_polar_at(self):
         section_polar = VLM_Section_Polar(self.vlm_polar, self.section)
         self.matching._values = {var.ALPHA: np.array([1.0])}
 
-        self.assertIs(section_polar.polar_at_cl(0.5), self.matching)
-        self.assertIs(section_polar.polar_at_cl(-3.0), self.matching)
+        self.assertIs(section_polar.polar_at_wing_cl(0.5), self.matching)
+        self.assertIs(section_polar.polar_at_wing_cl(-3.0), self.matching)
 
 
     def test_error_on_matching_polar_propagates(self):
@@ -149,11 +151,22 @@ class TestVLMSectionPolarT2(unittest.TestCase):
 
         template, re_values = polar_set.ensure_re_values.call_args.args
         self.assertEqual(template.type, "T1")                    # bracket polars are always T1, not T2
+        self.assertEqual(template.specVar, var.ALPHA)
+        self.assertEqual(template.valRange_step, T2_GRID_ALPHA_STEP)
         self.assertGreaterEqual(len(re_values), 2)
         self.assertEqual(re_values, sorted(re_values))
 
         polar_set.load_or_generate_polars.assert_called_once_with(
             normal=True, VLM=False, only_polars=polar_set.ensure_re_values.return_value)
+
+
+    def test_t2_grid_alpha_step_reduces_sample_count(self):
+        start, end, fine_step = Polar_Definition.VAL_RANGE_ALPHA
+        fine_count = len(np.arange(start, end + fine_step, fine_step))
+        coarse_count = len(np.arange(start, end + T2_GRID_ALPHA_STEP, T2_GRID_ALPHA_STEP))
+
+        self.assertLess(coarse_count, fine_count)
+        self.assertLessEqual(coarse_count / fine_count, 0.65)
 
 
     def test_is_vlm_grid_template_is_forced_transition_and_marked_vlm(self):
@@ -212,54 +225,50 @@ class TestVLMSectionPolarT2(unittest.TestCase):
         self.assertTrue(section_polar.last_clamped)
 
 
-    def test_polar_at_cl_derives_candidate_re_from_cl(self):
-        """candidate re = nominal_re / sqrt(|cl|) - the relation that lets the op-point
-        iteration converge Re alongside cl (same formula as Polar's own RE_CALC)."""
+    def test_polar_at_wing_cl_derives_candidate_re_from_wing_cl(self):
+        """candidate re = nominal_re / sqrt(wing_cl)."""
         grid = [_make_grid_polar(100_000), _make_grid_polar(200_000), _make_grid_polar(400_000)]
         polar_set = self._polar_set(grid)
         section = self._section(1.0, polar_set)          # nominal_re = root.re(300000) * 1.0
 
         section_polar = VLM_Section_Polar(self.vlm_polar, section, cl_max=1.3)
-        section_polar.polar_at_cl(0.75)
+        section_polar.polar_at_wing_cl(0.75)
 
         expected_re = 300_000.0 / math.sqrt(0.75)
         self.assertAlmostEqual(section_polar.last_re_target, expected_re)
 
 
-    def test_polar_at_cl_uses_absolute_value_of_cl(self):
+    def test_polar_at_wing_cl_rejects_non_positive_wing_cl(self):
         grid = [_make_grid_polar(100_000), _make_grid_polar(200_000), _make_grid_polar(400_000)]
         polar_set = self._polar_set(grid)
         section = self._section(1.0, polar_set)
 
         section_polar = VLM_Section_Polar(self.vlm_polar, section, cl_max=1.3)
-        section_polar.polar_at_cl(-0.75)
-
-        expected_re = 300_000.0 / math.sqrt(0.75)
-        self.assertAlmostEqual(section_polar.last_re_target, expected_re)
-
-
-    def test_polar_at_cl_near_zero_does_not_crash(self):
-        grid = [_make_grid_polar(100_000), _make_grid_polar(200_000), _make_grid_polar(400_000)]
-        polar_set = self._polar_set(grid)
-        section = self._section(1.0, polar_set)
-
-        section_polar = VLM_Section_Polar(self.vlm_polar, section, cl_max=1.3)
-        result = section_polar.polar_at_cl(0.0)
+        result = section_polar.polar_at_wing_cl(-0.75)
 
         self.assertIsNotNone(result)
-        self.assertTrue(section_polar.last_clamped)       # candidate re is far outside the grid
+        self.assertEqual(section_polar.last_re_target, 300_000.0)
 
 
-    def test_polar_at_cl_falls_back_to_nominal_re_for_a_nan_cl(self):
-        """A NaN cl (e.g. a stripe masked because it exceeded cl_min/cl_max) must not be
-        turned into a NaN candidate re - that would crash deep inside Polar_Interpolated
-        when the stripe polar is later chord-interpolated with its neighbour section."""
+    def test_polar_at_wing_cl_at_zero_does_not_crash(self):
+        grid = [_make_grid_polar(100_000), _make_grid_polar(200_000), _make_grid_polar(400_000)]
+        polar_set = self._polar_set(grid)
+        section = self._section(1.0, polar_set)
+
+        section_polar = VLM_Section_Polar(self.vlm_polar, section, cl_max=1.3)
+        result = section_polar.polar_at_wing_cl(0.0)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(section_polar.last_re_target, 300_000.0)
+
+
+    def test_polar_at_wing_cl_falls_back_to_nominal_re_for_nan(self):
         grid = [_make_grid_polar(100_000), _make_grid_polar(200_000), _make_grid_polar(400_000)]
         polar_set = self._polar_set(grid)
         section = self._section(1.0, polar_set)          # nominal_re = root.re(300000) * 1.0
 
         section_polar = VLM_Section_Polar(self.vlm_polar, section, cl_max=1.3)
-        result = section_polar.polar_at_cl(float("nan"))
+        result = section_polar.polar_at_wing_cl(float("nan"))
 
         self.assertIsNotNone(result)
         self.assertEqual(section_polar.last_re_target, 300_000.0)   # == nominal_re, not nan
@@ -287,7 +296,7 @@ class TestVLMSectionPolarT2(unittest.TestCase):
     def test_degenerate_single_grid_point_is_duplicated_for_a_valid_bracket(self):
         """When the section's range falls entirely outside RE_GRID_T2, only one grid point
         is available - self must still be able to bracket (degenerate: left == right)."""
-        tiny_root = Polar_Definition({'type': 'T2', 're': 3_000.0})
+        tiny_root = Polar_Definition({'type': 'T2', 're': 500.0})
         vlm_polar = _make_vlm_polar(tiny_root)
         grid = [_make_grid_polar(10_000)]
         polar_set = self._polar_set(grid * 2)                     # ensure_re_values echoes back 2 entries
