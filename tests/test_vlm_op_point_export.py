@@ -41,6 +41,8 @@ class TestVLMOpPointExport(unittest.TestCase):
             VLM_Var.WING_CD_AIRFOIL: 0.014,
             VLM_Var.WING_EFFICIENCY: 0.6**2 / (np.pi * 7.0 * 0.006),
             VLM_Var.WING_CM: -0.07,
+            VLM_Var.WING_CM_VLM: -0.03,
+            VLM_Var.WING_CM_AIRFOIL: -0.04,
             VLM_Var.WING_MOMENT: -2.0,
         }
         stripes = [
@@ -108,6 +110,8 @@ class TestVLMOpPointExport(unittest.TestCase):
             self.assertEqual(row["Wing CD induced"], "0.00600")
             self.assertEqual(row["Wing CD airfoil"], "0.01400")
             self.assertEqual(row["Wing Cm"], "-0.070")
+            self.assertEqual(row["Wing Cm VLM"], "-0.030")
+            self.assertEqual(row["Wing Cm airfoil"], "-0.040")
             self.assertEqual(row["Wing Moment [N*m]"], "-2.00")
             self.assertEqual(row["Induced drag method"], "Trefftz")
             self.assertEqual(row["e aero"], f"{self.make_op_point().aero_results[VLM_Var.WING_EFFICIENCY]:.3f}")
@@ -192,6 +196,39 @@ class TestVLMOpPointExport(unittest.TestCase):
 
         self.assertAlmostEqual(results[VLM_Var.WING_CL], 0.5)
         self.assertNotIn(VLM_Var.WING_LIFT, results)
+
+
+    def test_wing_moment_coefficients_are_separated(self):
+        wing = SimpleNamespace(
+            n_panels=2,
+            nx_panels=1,
+            wing_area_panels=0.8,
+            stripes_chord=np.array([0.8, 0.8]),
+            stripes_width=np.array([0.5, 0.5]),
+            mac=0.2,
+            cm_ref_x=0.1,
+            aerogrid={"offset_l": np.array([[0.0, 0.1, 0.0],
+                                             [0.1, 0.7, 0.0]])},
+            panels_normal=np.array([[0.0, 0.0, 1.0],
+                                    [0.0, 0.0, 1.0]]),
+            panels_area=np.array([0.4, 0.4]),
+        )
+        polar = SimpleNamespace(
+            vlm_wing=wing,
+            cm_at_stripes=lambda cl, stripe_polars=None: np.full(cl.shape, -0.1),
+        )
+        op_point = object.__new__(VLM_OpPoint)
+        op_point.polar = polar
+        results = {VLM_Var.CL: np.array([0.4, 0.3])}
+
+        moments = op_point._calc_moment(
+            results, [], q_dyn=10.0, cp=np.array([0.5, 0.5]))
+
+        self.assertAlmostEqual(moments[VLM_Var.WING_CM_VLM], 0.25)
+        self.assertAlmostEqual(moments[VLM_Var.WING_CM_AIRFOIL], -0.8)
+        self.assertAlmostEqual(
+            moments[VLM_Var.WING_CM],
+            moments[VLM_Var.WING_CM_VLM] + moments[VLM_Var.WING_CM_AIRFOIL])
 
 
     def test_trefftz_drag_matches_rectangular_xflr_reference(self):

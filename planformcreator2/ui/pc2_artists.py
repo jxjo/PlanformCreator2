@@ -1529,7 +1529,7 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
 
                 pen = pen_vlm_var ((var, VLM_Var.Y), vlm_polar.is_main_polar)
 
-                if vlm_polar.is_main_polar and var in [VLM_Var.LIFT_SPAN, VLM_Var.DRAG_SPAN]:
+                if vlm_polar.is_main_polar and var in [VLM_Var.LIFT_SPAN, VLM_Var.DRAG_SPAN, VLM_Var.MOMENT_SPAN]:
                     brush_color = pen.color().darker(200)
                     brush_color.setAlphaF(0.3)
                     brush = pg.mkBrush (brush_color)
@@ -1576,7 +1576,7 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             if vlm_polar.is_main_polar:
 
                 # plot total wing values
-                self._plot_wing_values (vlm_polar, opPoint, vars, aero_results)
+                self._plot_wing_values (vlm_polar, vars, aero_results)
 
                 # error message for error in VLM calculation 
                 if self.opPoint.has_vlm_error:
@@ -1748,7 +1748,7 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
 
 
 
-    def _plot_wing_values (self, vlm_polar: VLM_Polar, opPoint: VLM_OpPoint, vars: list, aero_results: dict):
+    def _plot_wing_values (self, vlm_polar: VLM_Polar, vars: list, aero_results: dict):
         """plot wing values of opPoint """
 
         vlm_wing = vlm_polar.vlm_wing
@@ -1795,6 +1795,8 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
 
         y = np.nanmax (values) / 2 if not np.all (np.isnan (values)) else 0.0
 
+        #-- middle: wing values
+
         if text:
             self._plot_point (x, y, size=0, text=text, textFill="black", anchor=(0.5,0.0))
 
@@ -1812,15 +1814,16 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             stall_text = "Stall starting" if stall_or_close and not stall else "Stall"
             self._plot_point (x, y, size=0, text=stall_text, textColor= COLOR_CRITICAL, 
                                 anchor=(0.5,1.2))
+        #-- bottom: info text
 
         # moment reference 
         if VLM_Var.CM in vars or VLM_Var.MOMENT_SPAN in vars:
             cm_ref_x = vlm_wing.cm_ref_x * 1000.0
-            self._plot_text (f"Moment reference x={cm_ref_x:.1f}mm ", color="dimgray", fontSize=self.SIZE_SMALL,
-                             parentPos = (0,0), itemPos=(0,0), offset=(55,45))
+            self._plot_text (f"Moment reference x: {cm_ref_x:.1f}mm (at MAC/4)", color="dimgray", fontSize=self.SIZE_SMALL,
+                             parentPos = (0,1), itemPos=(0,1), offset=(55,-60))
 
-        # plot efficiency factor (e) if available
-        if not np.isnan(aero_results[VLM_Var.WING_EFFICIENCY]):
+        # efficiency factor (e) if available
+        elif not np.isnan(aero_results[VLM_Var.WING_EFFICIENCY]):
             e = aero_results[VLM_Var.WING_EFFICIENCY]
             text = f"Efficiency factor: {e:.3f}"
             self._plot_text (text, color="dimgray", fontSize=self.SIZE_SMALL,
@@ -1853,6 +1856,7 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
         VLM_Var.WING_CD :           [VLM_Var.WING_CD_AIRFOIL, VLM_Var.WING_CD_IND],
         VLM_Var.WING_GLIDE:         [VLM_Var.WING_GLIDE_AIRFOIL],
         VLM_Var.WING_DRAG:          [VLM_Var.WING_DRAG_AIRFOIL, VLM_Var.WING_DRAG_IND],
+        VLM_Var.WING_CM:            [VLM_Var.WING_CM_AIRFOIL, VLM_Var.WING_CM_VLM],
         }
 
 
@@ -1969,6 +1973,8 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
         if self.show_kpis:
             self._plot_kpis(self.vlm_polar.is_T2)
 
+        self._plot_info (self.vlm_polar, self.xyVars)
+
 
     def _plot_level_flight_point (self):
         """Plot the T1 level-flight or T2 flight-speed point."""
@@ -1989,7 +1995,6 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
         color       = QColor('gold')
         brush_color = QColor('black')
         brush_color.setAlphaF (0.6); 
-
         self._plot_point (x_level, y_level, symbol='s', size=10, color=color,  brush=brush_color,
                           text=text, textFill=pg.mkBrush (brush_color), zValue=4,
                           textOffset=(7, 0),anchor=(0, 0.5))
@@ -2050,7 +2055,6 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
 
         for add_var in self.additional_plots.get (x_var, []):
             xyVars_list.append ((add_var, y_var))
-
         for add_var in self.additional_plots.get (y_var, []):
             xyVars_list.append ((x_var, add_var))
 
@@ -2094,13 +2098,6 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
 
                 kpi_val_rnd = self._round_var(kpi_var, kpi_val)
 
-                # if kpi_var == xvar:
-                #     at_text = f"@ {yvar.value}: {y_val_rnd}"
-                # elif kpi_var == yvar:
-                #     at_text = f"@ {xvar.value}: {x_val_rnd}"
-                # else:
-                #     at_text = f"@ {xvar.value}: {x_val_rnd}, {yvar.value}: {y_val_rnd}"
-                # text = f"{kpi.value}: {kpi_val_rnd} {at_text}" 
                 text = f"{kpi.value}: {kpi_val_rnd}" 
                 label_html = f"<span style='color:{Artist.COLOR_NORMAL}'>{html.escape(text)}</span>"
 
@@ -2146,6 +2143,31 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
             return round(value, 1)
         else:
             return round(value, 3)
+
+
+    def _plot_info (self, vlm_polar: VLM_Polar, vars: list):
+        """plot more info depending on vars """
+
+        vlm_wing = vlm_polar.vlm_wing
+
+        # moment reference 
+        if VLM_Var.WING_CM in vars :
+            cm_ref_x = vlm_wing.cm_ref_x * 1000.0
+            self._plot_text (f"Moment reference x: {cm_ref_x:.1f}mm (at MAC/4)", color="dimgray", fontSize=self.SIZE_SMALL,
+                             parentPos = (0,1), itemPos=(0,1), offset=(55,-60))
+
+        # plot info text for viscous loop or linear VLM / Treffz or near field 
+        if VLM_Var.WING_CD in vars or VLM_Var.WING_GLIDE in vars:
+            if vlm_polar.use_trefftz:
+                text = "Using Trefftz plane for induced drag calculation"
+            else:
+                text = "Using near field for induced drag calculation"
+        else:
+            driver = "NeuralFoil"  if vlm_polar.is_neuralfoil else "XFOIL"
+            text = f"Viscous loop based on {driver}" if vlm_polar.use_viscous_loop else f"Linear VLM based on {driver}"
+        self._plot_text (text, parentPos=(0,1.0), itemPos=(0,1), offset=(55,-40),color="dimgray", fontSize=self.SIZE_SMALL)
+
+        return
 
 
 

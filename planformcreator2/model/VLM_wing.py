@@ -91,8 +91,8 @@ class VLM_Var (StrEnum_Extended):
     XTRT            = "xtr top"                             # transition point at top surface
     XTRB            = "xtr bottom"                          # transition point at bottom surface
 
-    CM_AIRFOIL      = "cm airfoil 2D"                       # 2D profile moment coefficient (isolated around local stripe quarter-chord)
-    CM_VLM          = "cm vlm"                              # VLM moment coefficient contribution around cm_ref
+    CM_AIRFOIL      = "cm airfoil"                          # airfoil moment coefficient (isolated around local stripe quarter-chord)
+    CM_VLM          = "cm lift"                             # VLM moment coefficient contribution around cm_ref
     CM              = "cm"                                  # total moment coefficient contribution (VLM + airfoil) around cm_ref
     MOMENT_SPAN     = "Moment per span [N]"                 # global moment contribution along span around cm_ref
 
@@ -109,6 +109,8 @@ class VLM_Var (StrEnum_Extended):
     WING_GLIDE      = "CL/CD"                               # total glide ratio of wing
     WING_GLIDE_AIRFOIL= "CL/CD airfoil"                     # total airfoil glide ratio of wing 
     WING_CM         = "CM"                                  # total moment coefficient of wing around cm_ref
+    WING_CM_AIRFOIL = "CM airfoil"                          # airfoil moment coefficient of wing around cm_ref
+    WING_CM_VLM     = "CM lift"                             # VLM moment coefficient of wing around cm_ref
     WING_MOMENT     = "Moment [N*m]"                        # total moment of wing around cm_ref
     WING_VTAS       = "v [m/s]"                             # velocity of wing (true airspeed, Q_inf)
 
@@ -2518,10 +2520,10 @@ class VLM_OpPoint:
         # 3. airfoil moment 
         cl = results[VLM_Var.CL]
         cm_airfoil = self.polar.cm_at_stripes(cl, stripe_polars)
-        M_profile_stripe = cm_airfoil * q_dyn * chord**2 * dy
+        M_airfoil_stripe = cm_airfoil * q_dyn * chord**2 * dy
 
         # Combined dimensional raw moment per stripe [N*m]
-        M_stripe_global = M_stripe_vlm + M_profile_stripe
+        M_stripe_global = M_stripe_vlm + M_airfoil_stripe
 
         # 4. dimensional span distribution [n/m]
         moment_per_span = M_stripe_global / dy  
@@ -2531,8 +2533,13 @@ class VLM_OpPoint:
         cm_vlm_span   = (M_stripe_vlm / dy) / (q_dyn * chord**2)
 
         # 6. global aircraft total cm
-        M_total  = np.sum(M_stripe_global) * 2
-        CM_total = M_total / (q_dyn * wing_area * mac)
+        M_vlm      = np.sum (M_stripe_vlm) * 2
+        M_airfoil  = np.sum (M_airfoil_stripe) * 2
+        M_total    = M_vlm + M_airfoil
+        moment_ref = q_dyn * wing_area * mac
+        CM_vlm     = M_vlm / moment_ref
+        CM_airfoil = M_airfoil / moment_ref
+        CM_total   = M_total / moment_ref
 
         return {
             VLM_Var.CM_AIRFOIL:   cm_airfoil,
@@ -2541,6 +2548,8 @@ class VLM_OpPoint:
             VLM_Var.MOMENT_SPAN:  moment_per_span, 
             VLM_Var.WING_MOMENT:  M_total,
             VLM_Var.WING_CM:      CM_total,
+            VLM_Var.WING_CM_VLM:  CM_vlm,
+            VLM_Var.WING_CM_AIRFOIL: CM_airfoil,
         }
 
 
@@ -2838,6 +2847,8 @@ class VLM_OpPoint:
             ("Wing CD induced",     np.full (n_stripes, results[VLM_Var.WING_CD_IND]), ".5f"),
             ("Wing CD airfoil",     np.full (n_stripes, results[VLM_Var.WING_CD_AIRFOIL]), ".5f"),
             ("Wing Cm",             np.full (n_stripes, results[VLM_Var.WING_CM]), ".3f"),
+            ("Wing Cm VLM",         np.full (n_stripes, results[VLM_Var.WING_CM_VLM]), ".3f"),
+            ("Wing Cm airfoil",     np.full (n_stripes, results[VLM_Var.WING_CM_AIRFOIL]), ".3f"),
             ("Wing Moment [N*m]",   np.full (n_stripes, results[VLM_Var.WING_MOMENT]), ".2f"),
             ("e aero",              np.full (n_stripes, results[VLM_Var.WING_EFFICIENCY]), ".3f"),
             ("Induced drag method", np.full (n_stripes, "Trefftz" if polar._use_treffz else "Near field"), None),
