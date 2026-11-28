@@ -7,7 +7,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 
 from planformcreator2.model.VLM_wing import VLM_Polar_Comparison, VLM_Var
-from planformcreator2.ui.pc2_artists import VLM_Polar_Delta_Artist
+from planformcreator2.ui.pc2_artists import VLM_Panels_Artist, VLM_Polar_Delta_Artist
 
 
 def test_insert_zero_crossings_interpolates_each_sign_change():
@@ -18,6 +18,21 @@ def test_insert_zero_crossings_interpolates_each_sign_change():
 
     np.testing.assert_allclose(actual_x, [0.0, 0.5, 1.0, 2.0, 2.5, 3.0])
     np.testing.assert_array_equal(actual_delta, [-1.0, 0.0, 1.0, 2.0, 0.0, -2.0])
+
+
+def test_cp_mesh_levels_follow_finite_data_range():
+    levels = VLM_Panels_Artist._get_mesh_levels(
+        np.array([[-0.4, 1.7, np.nan], [0.2, 2.3, 0.8]]),
+        dynamic=True)
+
+    assert levels == (-0.4, 2.3)
+
+
+def test_cp_mesh_levels_expand_constant_range():
+    levels = VLM_Panels_Artist._get_mesh_levels(
+        np.full((2, 2), 1.5), dynamic=True)
+
+    assert levels[0] < 1.5 < levels[1]
 
 
 def test_insert_zero_crossings_does_not_cross_nan_gaps():

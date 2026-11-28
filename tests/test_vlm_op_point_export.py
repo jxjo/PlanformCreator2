@@ -11,7 +11,7 @@ from planformcreator2.model.VLM_wing import VLM_OpPoint, VLM_Var
 
 class TestVLMOpPointExport(unittest.TestCase):
 
-    def make_op_point(self, transitions=True, use_treffz=True):
+    def make_op_point(self, transitions=True):
         values = {
             VLM_Var.Y: np.array([0.1, 0.3]),
             VLM_Var.CL: np.array([0.4, 0.5]),
@@ -63,7 +63,6 @@ class TestVLMOpPointExport(unittest.TestCase):
                 stripes_chord=np.array([0.2, 0.15]),
                 wing_ar=7.0,
             ),
-            _use_treffz=use_treffz,
             name="T1-test-VLM",
             vtas=25.5,
             q_dyn=1.225 / 2.0 * 25.5 ** 2,
@@ -113,7 +112,6 @@ class TestVLMOpPointExport(unittest.TestCase):
             self.assertEqual(row["Wing Cm VLM"], "-0.030")
             self.assertEqual(row["Wing Cm airfoil"], "-0.040")
             self.assertEqual(row["Wing Moment [N*m]"], "-2.00")
-            self.assertEqual(row["Induced drag method"], "Trefftz")
             self.assertEqual(row["e aero"], f"{self.make_op_point().aero_results[VLM_Var.WING_EFFICIENCY]:.3f}")
 
         self.assertEqual(table[0]["Alpha [deg]"], "5.00")
@@ -135,11 +133,6 @@ class TestVLMOpPointExport(unittest.TestCase):
 
         self.assertIn("Xtr top", header)
         self.assertIn("Xtr bottom", header)
-
-    def test_nearfield_method_is_identified_in_report(self):
-        _, table = self.export_table(self.make_op_point(use_treffz=False))
-
-        self.assertEqual(table[0]["Induced drag method"], "Near field")
 
     def test_elliptical_induced_drag_coefficient(self):
         op_point = self.make_op_point()
@@ -272,15 +265,14 @@ class TestVLMOpPointExport(unittest.TestCase):
             VLM_Var.WING_CD_IND: 0.007828,
         }
 
-        trefftz = op_point._calc_drag_trefftz(
+        trefftz = op_point._calc_drag_induced(
             polar.q_dyn, op_point._cp)
 
         self.assertAlmostEqual(trefftz[VLM_Var.WING_CD_IND], 0.006328, delta=0.0001)
         self.assertEqual(op_point._aero_results[VLM_Var.WING_CD_IND], 0.007828)
         self.assertEqual(len(trefftz[VLM_Var.ALPHA_IND]), len(strip_cl))
-        self.assertTrue(all(not str(key).endswith("Trefftz") for key in trefftz))
 
-    def test_drag_switch_selects_trefftz_or_nearfield_results(self):
+    def test_drag_uses_trefftz_results(self):
         velocity = 31.8
         chord = 0.23
         strip_cl = np.array([0.471635, 0.469174, 0.463850, 0.454700,
@@ -310,39 +302,32 @@ class TestVLMOpPointExport(unittest.TestCase):
             VLM_Var.WING_CL: 0.421985,
         }
 
-        for use_trefftz in (True, False):
-            polar = SimpleNamespace(
-                vlm_wing=wing,
-                _use_treffz=use_trefftz,
-                vtas=velocity,
-                q_dyn=0.5 * 1.225 * velocity**2,
-                is_T1=True,
-                is_T2=False,
-                cd_at_stripes=lambda cl, stripe_polars=None: np.full(cl.shape, 0.01),
-                xtr_at_stripes=lambda cl, stripe_polars=None: (
-                    np.full(cl.shape, np.nan), np.full(cl.shape, np.nan)),
-            )
-            op_point = object.__new__(VLM_OpPoint)
-            op_point.polar = polar
-            op_point._aero_results = results.copy()
-            op_point._cp = np.repeat(strip_cl, 4)
-            op_point.alpha = 5.0
+        polar = SimpleNamespace(
+            vlm_wing=wing,
+            vtas=velocity,
+            q_dyn=0.5 * 1.225 * velocity**2,
+            is_T1=True,
+            is_T2=False,
+            cd_at_stripes=lambda cl, stripe_polars=None: np.full(cl.shape, 0.01),
+            xtr_at_stripes=lambda cl, stripe_polars=None: (
+                np.full(cl.shape, np.nan), np.full(cl.shape, np.nan)),
+        )
+        op_point = object.__new__(VLM_OpPoint)
+        op_point.polar = polar
+        op_point._aero_results = results.copy()
+        op_point._cp = np.repeat(strip_cl, 4)
+        op_point.alpha = 5.0
 
-            drag = op_point._calc_drag(results, [], polar.q_dyn, op_point._cp)
+        drag = op_point._calc_drag(results, [], polar.q_dyn, op_point._cp)
 
-            expected_cd_ind = (0.006328 if use_trefftz else
-                               np.sum(np.deg2rad(3.0) * strip_cl * chord /
-                                      (wing.wing_area_panels / 2.0) * wing.stripes_width))
-            self.assertAlmostEqual(drag[VLM_Var.WING_CD_IND], expected_cd_ind, delta=0.0001)
-            self.assertAlmostEqual(drag[VLM_Var.WING_CD],
-                            drag[VLM_Var.WING_CD_IND] + drag[VLM_Var.WING_CD_AIRFOIL], delta=1e-10)
-            self.assertAlmostEqual(drag[VLM_Var.WING_EFFICIENCY],
-                                   results[VLM_Var.WING_CL]**2 /
-                                   (np.pi * wing.wing_ar * drag[VLM_Var.WING_CD_IND]))
-            self.assertNotIn("alpha induced (Trefftz)", drag)
-            self.assertNotIn("cd induced (Trefftz)", drag)
-            if not use_trefftz:
-                np.testing.assert_allclose(drag[VLM_Var.ALPHA_IND], 3.0)
+        self.assertAlmostEqual(drag[VLM_Var.WING_CD_IND], 0.006328, delta=0.0001)
+        self.assertAlmostEqual(drag[VLM_Var.WING_CD],
+                        drag[VLM_Var.WING_CD_IND] + drag[VLM_Var.WING_CD_AIRFOIL], delta=1e-10)
+        self.assertAlmostEqual(drag[VLM_Var.WING_EFFICIENCY],
+                               results[VLM_Var.WING_CL]**2 /
+                               (np.pi * wing.wing_ar * drag[VLM_Var.WING_CD_IND]))
+        self.assertNotIn("alpha induced (Trefftz)", drag)
+        self.assertNotIn("cd induced (Trefftz)", drag)
 
 
 if __name__ == "__main__":

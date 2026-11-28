@@ -707,6 +707,15 @@ class Item_VLM_Panels (Item_Abstract):
             CheckBox (l,r,c, text="Airfoils", 
                       get=lambda: self.show_airfoils, set=self.set_show_airfoils,
                       toolTip="Show airfoil names at their wing sections.")
+            r += 1
+            CheckBox (l,r,c, 
+                      text=lambda:f"Cp of Panels at alpha {self.app_model.cur_vlm_opPoint.alpha:.1f}°" 
+                                  if self.app_model.cur_vlm_opPoint else 'Cp of Panels', 
+                      get=lambda: self.show_cp_in_panels, set=self.set_show_cp_in_panels,
+                      disable=lambda: not self.app_model.cur_vlm_opPoint or
+                                      self.app_model.cur_vlm_opPoint.has_vlm_error,
+                      toolTip="Show colored Cp values in panels. Disabled if no valid VLM "
+                              "solution is available.")
             r +=1
             SpaceR   (l,r, height=10)
             r +=1
@@ -714,7 +723,6 @@ class Item_VLM_Panels (Item_Abstract):
                         set=self._edit_paneling, toolTip="Define / Edit paneling options")
             r +=1
             SpaceR   (l,r, height=10)
-
             self._section_panel = Edit_Panel (title=self.name, layout=l, auto_height=True,
                                               switchable  = False,
                                               switched_on = lambda: self.show,  

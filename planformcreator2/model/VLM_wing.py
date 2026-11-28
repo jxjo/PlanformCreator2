@@ -62,14 +62,14 @@ class StrEnum_Extended (StrEnum):
 class VLM_Var (StrEnum_Extended):
     """ polar variables """
     Y               = "y position"               
-    CL              = "cl"                                  # viscous loop - Cl > cl_max = 0.0      
-    CL_VLM          = "cl VLM"                              # viscous loop  
-    CL_VLM_LINEAR   = "cl linear"                           # linear 
-    CL_MAX_AIRFOIL  = "cl max airfoil"                      # cl max from airfoil polar
-    CL_MIN_AIRFOIL  = "cl min airfoil"                      # cl min from airfoil polar
+    CL              = "Cl"                                  # viscous loop - Cl > cl_max = 0.0      
+    CL_VLM          = "Cl VLM"                              # viscous loop  
+    CL_VLM_LINEAR   = "Cl linear"                           # linear 
+    CL_MAX_AIRFOIL  = "Cl max airfoil"                      # cl max from airfoil polar
+    CL_MIN_AIRFOIL  = "Cl min airfoil"                      # cl min from airfoil polar
     LIFT_SPAN       = "Lift per span [N]"                   # lift per unit span at stripe
 
-    MAX_MASK        = "cl VLM close MAX"                    # numpy mask where Cl_VLM reaches, exceeds CL_MAX              
+    MAX_MASK        = "Cl VLM close MAX"                    # numpy mask where Cl_VLM reaches, exceeds CL_MAX              
     ERROR_MASK      = "VLM error"                           # numpy mask where VLM couldn't calculate Cp    
 
     ALPHA           = "alpha"                               # angle of attack of panel
@@ -77,12 +77,12 @@ class VLM_Var (StrEnum_Extended):
     ALPHA_IND       = "alpha induced"                       # induced angle from the selected method
     ALPHA0_AIRFOIL  = "alpha0 airfoil"                      # alpha0 from airfoil polar  
 
-    CD              = "cd"                                  # local drag coefficient 
-    CD_IND          = "cd induced"                          # local induced drag coefficient
-    CD_AIRFOIL      = "cd airfoil"                          # local airfoil drag coefficient
-    CD_SPAN         = "cd per span [1/m]"                   # drag coefficient contribution normalized per unit span
-    CD_IND_SPAN     = "cd induced per span [1/m]"           # induced drag coefficient contribution normalized per unit span
-    CD_AIRFOIL_SPAN = "cd airfoil per span [1/m]"           # airfoil drag coefficient contribution normalized per unit span    
+    CD              = "Cd"                                  # local drag coefficient 
+    CD_IND          = "Cd induced"                          # local induced drag coefficient
+    CD_AIRFOIL      = "Cd airfoil"                          # local airfoil drag coefficient
+    CD_SPAN         = "Cd per span [1/m]"                   # drag coefficient contribution normalized per unit span
+    CD_IND_SPAN     = "Cd induced per span [1/m]"           # induced drag coefficient contribution normalized per unit span
+    CD_AIRFOIL_SPAN = "Cd airfoil per span [1/m]"           # airfoil drag coefficient contribution normalized per unit span    
 
     DRAG_IND_SPAN   = "Drag induced per span [N/m]"         # induced drag force distribution density along span
     DRAG_AIRFOIL_SPAN = "Drag airfoil per span [N/m]"       # airfoil drag force distribution density along span
@@ -91,9 +91,9 @@ class VLM_Var (StrEnum_Extended):
     XTRT            = "xtr top"                             # transition point at top surface
     XTRB            = "xtr bottom"                          # transition point at bottom surface
 
-    CM_AIRFOIL      = "cm airfoil"                          # airfoil moment coefficient (isolated around local stripe quarter-chord)
-    CM_VLM          = "cm lift"                             # VLM moment coefficient contribution around cm_ref
-    CM              = "cm"                                  # total moment coefficient contribution (VLM + airfoil) around cm_ref
+    CM_AIRFOIL      = "Cm airfoil"                          # airfoil moment coefficient (isolated around local stripe quarter-chord)
+    CM_VLM          = "Cm lift"                             # VLM moment coefficient contribution around cm_ref
+    CM              = "Cm"                                  # total moment coefficient contribution (VLM + airfoil) around cm_ref
     MOMENT_SPAN     = "Moment per span [N]"                 # global moment contribution along span around cm_ref
 
     WING_ALPHA      = "Alpha"                               # angle of attack of wing
@@ -862,7 +862,6 @@ class VLM_Polar:
         self._is_polar_generated        = False         # polar is completly generated and ready for use
 
         self._use_viscous_loop          = True         # viscous loop for opPoint alpha and cl calculation
-        self._use_treffz                = True          # use Trefftz plane for induced drag calculation
         self._use_normal_polar_alpha0   = False         # comparison mode for XFLR5-style alpha0
 
         self._airfoil_polar_sections            = None          # polar of airfoil per section
@@ -874,7 +873,7 @@ class VLM_Polar:
         self._cl_min_stripes            = None          # cl min per stripe from interpolated stripe polar
         self._cl_max_stripes            = None          # cl max per stripe from interpolated stripe polar
 
-        logger.debug (f"{self} created (viscous_loop:{self._use_viscous_loop}, trefftz:{self._use_treffz})")
+        logger.debug (f"{self} created (viscous_loop:{self._use_viscous_loop})")
 
 
     def __repr__(self) -> str:
@@ -1005,12 +1004,6 @@ class VLM_Polar:
     def use_viscous_loop (self) -> bool:
         """ use viscous loop - non-linear aero calculation"""
         return self._use_viscous_loop
-
-    @property
-    def use_trefftz (self) -> bool:
-        """ use Trefftz plane for CD_int, alpha_int calculation"""
-        return self._use_treffz
-
 
     def _build_airfoil_polar_stripes (self, is_vlm: bool,
                                       wing_cl: float | None = None) -> list[Polar_Interpolated]:
@@ -2299,10 +2292,7 @@ class VLM_OpPoint:
         cl            = results[VLM_Var.CL]
         CL            = results[VLM_Var.WING_CL]
 
-        if self.polar._use_treffz:
-            induced_results = self._calc_drag_trefftz (q_dyn, cp)
-        else:
-            induced_results = self._calc_drag_nearfield (results, q_dyn)
+        induced_results = self._calc_drag_induced (q_dyn, cp)
 
         cd_ind          = induced_results[VLM_Var.CD_IND]
         cd_ind_span     = induced_results[VLM_Var.CD_IND_SPAN]
@@ -2378,33 +2368,7 @@ class VLM_OpPoint:
         return drag_results
 
 
-    def _calc_drag_nearfield (self, results: dict, q_dyn: float | None) -> dict:
-        """Calculate induced drag from local lift and near-field downwash."""
-
-        wing      = self.wing
-        chord     = wing.stripes_chord
-        cl_vlm    = results[VLM_Var.CL_VLM]
-        alpha_eff = results[VLM_Var.ALPHA_EFF]
-        alpha_ind = self.alpha - alpha_eff
-        cd_ind    = np.deg2rad (alpha_ind) * cl_vlm
-
-        cd_ind_span   = cd_ind * chord / (wing.wing_area_panels / 2.0)
-        q_scale = q_dyn if q_dyn is not None else np.nan
-        drag_ind_span = q_scale * chord * cd_ind
-        cd_ind_total  = np.sum (cd_ind_span * wing.stripes_width)
-        drag_ind      = cd_ind_total * q_scale * wing.wing_area_panels
-
-        return {
-            VLM_Var.ALPHA_IND:     alpha_ind,
-            VLM_Var.CD_IND:        cd_ind,
-            VLM_Var.CD_IND_SPAN:   cd_ind_span,
-            VLM_Var.DRAG_IND_SPAN: drag_ind_span,
-            VLM_Var.WING_CD_IND:   cd_ind_total,
-            VLM_Var.WING_DRAG_IND: drag_ind,
-        }
-
-
-    def _calc_drag_trefftz (self, q_dyn: float | None, cp: np.ndarray) -> dict:
+    def _calc_drag_induced (self, q_dyn: float | None, cp: np.ndarray) -> dict:
         """Calculate induced drag from the far-wake Trefftz-plane downwash."""
 
         wing      = self.wing
@@ -2850,8 +2814,7 @@ class VLM_OpPoint:
             ("Wing Cm VLM",         np.full (n_stripes, results[VLM_Var.WING_CM_VLM]), ".3f"),
             ("Wing Cm airfoil",     np.full (n_stripes, results[VLM_Var.WING_CM_AIRFOIL]), ".3f"),
             ("Wing Moment [N*m]",   np.full (n_stripes, results[VLM_Var.WING_MOMENT]), ".2f"),
-            ("e aero",              np.full (n_stripes, results[VLM_Var.WING_EFFICIENCY]), ".3f"),
-            ("Induced drag method", np.full (n_stripes, "Trefftz" if polar._use_treffz else "Near field"), None),
+            ("e aero",              np.full (n_stripes, results[VLM_Var.WING_EFFICIENCY]), ".3f")
             ]
 
         with open (pathFileName, mode="w", newline="", encoding="utf-8") as csvfile:

@@ -112,7 +112,7 @@ def pen_vlm_var (xyvars : tuple[VLM_Var, VLM_Var], is_main_polar=True) -> QPen:
             color, width, alphaF = COLOR_CRITICAL, 1.0, 0.5
         style = Qt.PenStyle.DashDotLine
 
-    elif 'IND' in main_var.name:
+    elif 'IND' in main_var.name or 'VLM' in main_var.name:
         if is_main_polar:
             color, width, alphaF = 'firebrick', 1.0, 1.0
         else:
@@ -1079,15 +1079,14 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
         """ current opPoint to show (e.g. cp value of panel)"""
         return self._opPointFn() if callable (self._opPointFn) else None
 
-    @property
-    def is_ready_for_opPoint (self) -> bool:
-        """ is opPoint ready to show results?"""
-        return self.opPoint is not None and self.polar is not None and self.polar.is_ready
-
 
     @property 
     def show_cp_in_panels (self) -> bool:
         """ show colored cp value in panels """
+        if (self.opPoint is None or self.polar is None or not self.polar.is_ready or
+                self.opPoint.has_vlm_error):
+            return False
+
         return self._show_cp_in_panels
 
     def set_show_cp_in_panels (self, aBool: bool):
@@ -1151,21 +1150,13 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
         panels_by_stripe = vlm_wing.panels_by_stripe
         n_panels = vlm_wing.n_panels
 
-        if self.show_cp_in_panels and self.is_ready_for_opPoint:
-
-            # strak airfoils if needed to have polars
-            if not self.wingSections.strak_done:
-                self.wingSections.do_strak (geometry_class=GEO_BASIC)
+        if self.show_cp_in_panels:
 
             # get cp value of panels
             z_panel    = self.opPoint.Cp_viscous_panels
             colorMap   = pg.colormap.get ('viridis')
         else: 
-            if self.is_ready_for_opPoint and self.opPoint:
-                z_panel = self._get_z_critical_panels (n_panels)
-            else:
-                z_panel = np.zeros (n_panels)
-                # colorMap   = pg.colormap.get ('CET-C5s')
+            z_panel = np.zeros (n_panels)
             colorMap   = pg.colormap.get ('CET-L13')
             if not self.show_cp_in_panels:
                 positions, colors = colorMap.getStops('byte')
@@ -1218,7 +1209,7 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
 
         p = pg.PColorMeshItem (x_mm,y_mm,z, edgecolors=edgecolors, enableAutoLevels=False, width=1)
 
-        p.setLevels (self._get_mesh_levels (z, max_default=3))
+        p.setLevels (self._get_mesh_levels (z, dynamic=self.show_cp_in_panels))
         p.setColorMap (colorMap)
         p.setZValue (zValue)
 
@@ -1257,17 +1248,24 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
         # self._plot_dataItem  (ljk_x, ljk_y, pen=pen, symbol="o", symbolPen=spen, symbolSize=3, zValue=2)   
 
 
-    def _get_mesh_levels (self, z : np.ndarray, max_default = 5.0) -> tuple[float,float]: 
-        """ returns min, max for the color mesh with z value  """
+    @staticmethod
+    def _get_mesh_levels (z: np.ndarray, dynamic: bool = False,
+                          max_default: float = 3.0) -> tuple[float,float]:
+        """Return color levels, optionally using the finite data range."""
 
-        # get y data range and adjust new  
-        max_val, min_val = np.max (z), np.min (z)
-        max_val, min_val = round(max_val,2), round(min_val,2)
+        if not dynamic:
+            return 0.0, max_default
 
-        step = max_default / 2
+        finite = np.asarray (z)[np.isfinite (z)]
+        if finite.size == 0:
+            return 0.0, 1.0
 
-        range_max = max_default if max_val < max_default else (int (max_val/step) + 1) * step
-        range_min = 0  if min_val >= 0 else (int (min_val/step) - 1) * step
+        range_min = float (np.min (finite))
+        range_max = float (np.max (finite))
+        if range_min == range_max:
+            margin = max (abs (range_min) * 0.01, 0.01)
+            range_min -= margin
+            range_max += margin
 
         return range_min, range_max
 
@@ -1281,13 +1279,18 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
 
             self._colorBar.getAxis('top').setHeight(50)
             self._colorBar.getAxis('bottom').setHeight(20)
-            self._colorBar.getAxis('right').setWidth(20)
+            self._colorBar.getAxis('right').setWidth(45)
             self._colorBar.getAxis('left').setWidth(5)
+            self._colorBar.getAxis('right').setStyle(showValues=True)
 
             self._pi.layout.addItem(self._colorBar, 2, 3)
             self._pi.layout.setColumnMinimumWidth ( 3, 50)              # ensure width for color keeps reserved
         else:
             self._colorBar.setImageItem (colorMeshItem)                 # update colorBar
+
+        levels = colorMeshItem.getLevels()
+        if levels is not None:
+            self._colorBar.setLevels(levels, update_items=False)
 
 
     def _remove_colorBar (self):
@@ -1296,28 +1299,6 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
             self._pi.layout.removeItem(self._colorBar)
             self._pi.layout.setColumnMinimumWidth ( 3, 50)              # ensure width for color keeps reserved
             self._colorBar = None           
-
-
-    def _get_z_critical_panels (self,npanels) -> np.ndarray:
-        """ returns z-Value of panels where Cl reaches Cl_max"""
-
-        z_panel    = np.zeros (npanels)
-
-        max_mask    = self.opPoint.aero_results [VLM_Var.MAX_MASK] 
-        error_mask  = self.opPoint.aero_results [VLM_Var.ERROR_MASK] 
-
-        nx = self.opPoint.wing.nx_panels
-        ny = self.opPoint.wing.ny_panels
-
-        for iy in range (ny): 
-            if max_mask[iy]:
-                istart = iy * nx
-                z_panel[istart:istart+nx] = 1.5 
-            if error_mask[iy]:
-                istart = iy * nx
-                z_panel[istart:istart+nx] = 10 
-
-        return z_panel        
 
 
     def _plot_panels_distorted (self):
@@ -1423,7 +1404,6 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
         "Drag distribution" :           [VLM_Var.DRAG_SPAN, VLM_Var.DRAG_IND_SPAN],
         "Moment distribution" :         [VLM_Var.MOMENT_SPAN],
         "Cl along span" :               [VLM_Var.CL, VLM_Var.CL_MAX_AIRFOIL, VLM_Var.CL_MIN_AIRFOIL],
-        # "CD contribution along span" :  [VLM_Var.CD_SPAN, VLM_Var.CD_IND_SPAN],
         "Cd along span" :               [VLM_Var.CD, VLM_Var.CD_IND, VLM_Var.CD_AIRFOIL],
         "Cm along span" :               [VLM_Var.CM, VLM_Var.CM_VLM, VLM_Var.CM_AIRFOIL],
         "Alpha along span" :            [VLM_Var.ALPHA_EFF, VLM_Var.ALPHA, VLM_Var.ALPHA_IND, VLM_Var.ALPHA0_AIRFOIL]
@@ -1829,15 +1809,9 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             self._plot_text (text, color="dimgray", fontSize=self.SIZE_SMALL,
                              parentPos = (0,1), itemPos=(0,1), offset=(55,-60))
 
-        # plot info text for viscous loop or linear VLM / Treffz or near field 
-        if VLM_Var.CD in vars or VLM_Var.DRAG_SPAN in vars:
-            if vlm_polar.use_trefftz:
-                text = "Using Trefftz plane for induced drag calculation"
-            else:
-                text = "Using near field for induced drag calculation"
-        else:
-            driver = "NeuralFoil"  if vlm_polar.is_neuralfoil else "XFOIL"
-            text = f"Viscous loop based on {driver}" if vlm_polar.use_viscous_loop else f"Linear VLM based on {driver}"
+        # plot info text for viscous loop 
+        driver = "NeuralFoil"  if vlm_polar.is_neuralfoil else "XFOIL"
+        text = f"Viscous loop based on {driver}" if vlm_polar.use_viscous_loop else f"Linear VLM based on {driver}"
         self._plot_text (text, parentPos=(0,1.0), itemPos=(0,1), offset=(55,-40),color="dimgray", fontSize=self.SIZE_SMALL)
 
         return
@@ -2156,15 +2130,9 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
             self._plot_text (f"Moment reference x: {cm_ref_x:.1f}mm (at MAC/4)", color="dimgray", fontSize=self.SIZE_SMALL,
                              parentPos = (0,1), itemPos=(0,1), offset=(55,-60))
 
-        # plot info text for viscous loop or linear VLM / Treffz or near field 
-        if VLM_Var.WING_CD in vars or VLM_Var.WING_GLIDE in vars:
-            if vlm_polar.use_trefftz:
-                text = "Using Trefftz plane for induced drag calculation"
-            else:
-                text = "Using near field for induced drag calculation"
-        else:
-            driver = "NeuralFoil"  if vlm_polar.is_neuralfoil else "XFOIL"
-            text = f"Viscous loop based on {driver}" if vlm_polar.use_viscous_loop else f"Linear VLM based on {driver}"
+        # plot info text for viscous loop
+        driver = "NeuralFoil"  if vlm_polar.is_neuralfoil else "XFOIL"
+        text = f"Viscous loop based on {driver}" if vlm_polar.use_viscous_loop else f"Linear VLM based on {driver}"
         self._plot_text (text, parentPos=(0,1.0), itemPos=(0,1), offset=(55,-40),color="dimgray", fontSize=self.SIZE_SMALL)
 
         return
