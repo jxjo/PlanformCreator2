@@ -1903,12 +1903,9 @@ class WingSections (list [WingSection]):
             section._strak_info = None
             return has_been_straked
 
-        self._planform._wing.create_tmp_dir()
-
-        tmp_dir    = self._planform._wing.tmp_dir
-        polar_defs = self._planform.wing.polar_definitions
-
-        airfoil = section.airfoil
+        wing       = self._planform._wing
+        polar_defs = wing.polar_definitions
+        airfoil    = section.airfoil
 
         # get the neighbor wing sections  with real airfoils 
 
@@ -1943,7 +1940,9 @@ class WingSections (list [WingSection]):
                 airfoil.set_name     (name, reset_original=True)  
 
                 fileName = f"{left.fileName_stem}{mods}_{right.fileName_stem}.dat"    
-                airfoil.set_pathFileName (os.path.join(tmp_dir, fileName), noCheck=True)
+
+                wing.create_tmp_dir()
+                airfoil.set_pathFileName (os.path.join(wing.tmp_dir, fileName), noCheck=True)
                 airfoil.set_isModified (False)           # avoid save and polar generation if file already exists
 
             else:
@@ -2579,14 +2578,16 @@ class Flaps:
                         break
                     right_section.set_flap_group (new_group)
 
-        # there must be a new flap group when there is a hinge break
-        #    - but not in "Amokka case" where the second last section defines flap depth 
+        # A hinge break starts a new flap group only if another hinge
+        # definition continues the line to the right.
 
         for i in range (1, len(sections)-1):
             left_sec : WingSection = sections[i-1]
             sec      : WingSection = sections[i]
- 
-            if sec.defines_hinge and not (not tip_sec.defines_hinge and i == (len(sections) -2)) :
+
+            hinge_continues_right = any (
+                right_sec.defines_hinge for right_sec in sections[i+1:])
+            if sec.defines_hinge and hinge_continues_right:
                 if left_sec.flap_group == sec.flap_group:
                     sec.set_flap_group (left_sec.flap_group+1)
 
