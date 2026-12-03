@@ -17,7 +17,8 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from airfoileditor.model.polar_set import Polar, Polar_Definition, Polar_Interpolated, _compute_pre_stall_branch, var
+from airfoileditor.model.polar_set import (Polar, Polar_Definition, Polar_Interpolated, _compute_pre_stall_branch,
+                                           polarType, var)
 from planformcreator2.model.VLM_wing import (POLAR_T1_STEP, VLM_OpPoint, VLM_Polar,
                                             VLM_Section_Polar)
 
@@ -196,13 +197,23 @@ class TestVLMBootstrapClMax (unittest.TestCase):
         return SimpleNamespace (isLoaded=True, error_occurred=False, max_cl=max_cl_point)
 
 
-    def test_requests_the_root_defs_own_re (self):
+    def test_requests_a_normal_t1_alpha_polar_at_the_root_defs_re (self):
+        """A cheap T1 polar at Re*sqrt(cl) replaces a real T2 bootstrap polar, shared by
+        the VLM and normal section polars - so it must be a normal (not VLM) polar."""
+        self.root_polar_def.set_type (polarType.T2)
         bootstrap_polar = self._loaded_polar (1.3)
         polar_set = self._polar_set (bootstrap_polar)
 
         VLM_Polar._bootstrap_cl_max (polar_set, self.root_polar_def)
 
-        polar_set.ensure_polar.assert_called_once_with (self.root_polar_def)
+        requested_def, = polar_set.ensure_polar.call_args.args
+        self.assertEqual (requested_def.type, polarType.T1)
+        self.assertEqual (requested_def.specVar, var.ALPHA)
+        self.assertEqual (requested_def.re, self.root_polar_def.re)
+        self.assertFalse (requested_def.is_VLM_polar)
+        self.assertEqual (self.root_polar_def.type, polarType.T2)  # the original def is left untouched
+        polar_set.load_or_generate_polars.assert_called_once_with (
+            normal=True, VLM=False, only_polars=[bootstrap_polar])
 
 
     def test_still_generating_returns_none (self):
@@ -243,31 +254,6 @@ class TestVLMBootstrapClMax (unittest.TestCase):
         result = VLM_Polar._bootstrap_cl_max (polar_set, self.root_polar_def)
 
         self.assertIsNone (result)
-
-
-    def test_is_vlm_flag_selects_vlm_polar_generation (self):
-        bootstrap_polar = self._loaded_polar (1.1)
-        polar_set = self._polar_set (bootstrap_polar)
-
-        VLM_Polar._bootstrap_cl_max (polar_set, self.root_polar_def, is_vlm=True)
-
-        polar_set.load_or_generate_polars.assert_called_once_with (
-            normal=False, VLM=True, only_polars=[bootstrap_polar])
-
-
-    def test_is_vlm_requests_a_forced_transition_vlm_flagged_def (self):
-        """The requested def must be flagged is_VLM_polar=True with forced transition,
-        otherwise Polar_Set._load_polars' normal/VLM filter silently skips loading it."""
-        bootstrap_polar = self._loaded_polar (1.1)
-        polar_set = self._polar_set (bootstrap_polar)
-
-        VLM_Polar._bootstrap_cl_max (polar_set, self.root_polar_def, is_vlm=True)
-
-        requested_def, = polar_set.ensure_polar.call_args.args
-        self.assertTrue (requested_def.is_VLM_polar)
-        self.assertEqual (requested_def.xtript, Polar_Definition.XTRIP_VLM)
-        self.assertEqual (requested_def.xtripb, Polar_Definition.XTRIP_VLM)
-        self.assertFalse (self.root_polar_def.is_VLM_polar)    # the original def is left untouched
 
 
 

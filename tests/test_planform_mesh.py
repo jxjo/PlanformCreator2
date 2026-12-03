@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
@@ -11,6 +12,7 @@ from airfoileditor.model.polar_set import Polar_Definition, var
 from planformcreator2.app_model import App_Model
 from planformcreator2.model.planform import WingSections
 from planformcreator2.model.wing import Wing
+from planformcreator2.ui.pc2_panels import Panel_Wing
 
 
 TEMPLATES = Path (__file__).resolve ().parent.parent / "templates"
