@@ -267,8 +267,12 @@ class Dialog_Export_DXF (Dialog_Modal):
         r += 1
         SpaceR(l, r, stretch=1, height=15)
         r += 1
-        Label  (l,r,0, colSpan=4, fontSize=size.HEADER_SMALL, get="DXF settings",
-                hide=lambda: not self.exporter_dxf.is_le_te_bezier)
+        Label  (l,r,0, colSpan=4, fontSize=size.HEADER_SMALL, get="DXF settings")
+        r += 1
+        CheckBox (l, r, 0, colSpan=4,
+                  text="Include hinge line",
+                  obj=self.exporter_dxf, prop=Exporter_DXF.include_hinge_line,
+                  toolTip="Include the current hinge line in the exported DXF.")
         r += 1
         CheckBox (l, r, 0, colSpan=4, 
                   text="Export Bezier based planform to DXF just as polylines", 

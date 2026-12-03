@@ -1162,7 +1162,8 @@ class Dxf_Wing_Artist (Dxf_Artist):
     def __init__(self, wing : Wing,
                  use_nick: bool = False,
                  te_gap_mm: float|None = None,
-                 always_as_cubic_fit: bool = False):
+                 always_as_cubic_fit: bool = False,
+                 include_hinge_line: bool = True):
 
         super().__init__()
 
@@ -1173,6 +1174,7 @@ class Dxf_Wing_Artist (Dxf_Artist):
         self._te_gap_mm     = te_gap_mm
 
         self._always_as_cubic_fit = always_as_cubic_fit
+        self._include_hinge_line = include_hinge_line
 
 
     @property
@@ -1286,14 +1288,13 @@ class Dxf_Wing_Artist (Dxf_Artist):
         te = self._y_mirror (te)
 
         if self.planform.le_te_polyline_is_approximation:
-            # plot LE/TE as smooth fit splines when the source polyline is an approximation
-            msg  = "Leading and trailing edges are approximated as polylines"
+            le_entity = Cad_FitSpline.from_x_y(x, le)
+            te_entity = Cad_FitSpline.from_x_y(x, te)
+            msg  = "Leading and trailing edges are approximated as fit splines"
         else: 
-            # plot LE/TE as exact polyline segments
+            le_entity = Cad_PolyLine.from_x_y(x, le)
+            te_entity = Cad_PolyLine.from_x_y(x, te)
             msg  = "Leading and trailing edges are exact polylines"
-
-        le_entity = Cad_PolyLine.from_x_y(x, le)
-        te_entity = Cad_PolyLine.from_x_y(x, te)
 
         entities = [Cad_Line([(x[0], te[0]), (x[0], le[0])]), le_entity]
 
@@ -1413,9 +1414,10 @@ class Dxf_Wing_Artist (Dxf_Artist):
         else: 
             self.plot_planform()
 
-        self.plot_hingeLine()
+        if self._include_hinge_line:
+            self.plot_hingeLine()
+            self.plot_flapLines()
         self.plot_wingSections()
-        self.plot_flapLines()
         self.plot_title()
         self.plot_airfoils(te_gap_mm=self._te_gap_mm, use_nick=self._use_nick)
 
@@ -1437,6 +1439,7 @@ class Exporter_DXF (Exporter_Abstract):
  
         self._export_airfoils     = fromDict (dataDict, "export_airfoils", True)
         self._always_as_cubic_fit = fromDict(dataDict, "always_as_cubic_fit", False)
+        self._include_hinge_line  = fromDict(dataDict, "include_hinge_line", False)
 
 
     def _as_dict (self) -> dict:
@@ -1447,6 +1450,7 @@ class Exporter_DXF (Exporter_Abstract):
         export_dir = Path(self._export_dir).as_posix() if self._export_dir else None
         toDict (d, "export_dir",        export_dir) 
         toDict (d, "export_airfoils",   self._export_airfoils) 
+        toDict (d, "include_hinge_line", self.include_hinge_line)
         if self.always_as_cubic_fit:
             toDict(d, "always_as_cubic_fit", self.always_as_cubic_fit)
         d.update(self.exporter_airfoils._as_dict())
@@ -1456,6 +1460,14 @@ class Exporter_DXF (Exporter_Abstract):
     @property
     def export_airfoils(self) -> bool: return self._export_airfoils
     def set_export_airfoils(self, aBool): self._export_airfoils = aBool
+
+    @property
+    def include_hinge_line (self) -> bool:
+        """Return whether the hinge line should be exported."""
+        return self._include_hinge_line
+
+    def set_include_hinge_line (self, aBool: bool):
+        self._include_hinge_line = aBool
     
     @property
     def dxf_filename(self): 
@@ -1491,7 +1503,8 @@ class Exporter_DXF (Exporter_Abstract):
         artist = Dxf_Wing_Artist(self._wing,
                                  use_nick  = self.exporter_airfoils.use_nick_name,
                                  te_gap_mm = self.exporter_airfoils.te_gap_mm ,
-                                 always_as_cubic_fit = self.always_as_cubic_fit)
+                                 always_as_cubic_fit = self.always_as_cubic_fit,
+                                 include_hinge_line = self.include_hinge_line)
         artist.plot()
 
         # save dxf document  
