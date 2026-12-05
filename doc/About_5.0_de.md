@@ -25,7 +25,7 @@ PC2 bleibt dabei der zentrale Ort für die Geometrie. Erkenntnisse aus einer wei
 
 Damit diese direkte Rückmeldung beim Entwerfen möglich wird, greifen in Version 5 mehrere Neuerungen ineinander:
 
-- Eine verbesserte **Panelisierung** bildet den entworfenen Grundriss genauer ab.
+- Ein verbessertes **Paneling** bildet den entworfenen Grundriss genauer ab.
 - Die Tragflächenrechnung berücksichtigt nun neben dem Auftrieb auch den **Widerstand** und das Nickmoment.
 - **NeuralFoil** liefert schnell die benötigten Profilpolaren und erleichtert damit das interaktive Ausprobieren.
 - Erweiterte **Referenzflächen** schaffen eine Vergleichsbasis für die Bewertung von Änderungen.
@@ -33,7 +33,7 @@ Damit diese direkte Rückmeldung beim Entwerfen möglich wird, greifen in Versio
 
 Die folgenden Abschnitte stellen die Neuerungen und die Ideen dahinter vor.
 
-## Panelisierung
+## Paneling
 
 Bevor eine Tragfläche aerodynamisch berechnet werden kann, wird sie in viele kleine Felder, die sogenannten Panels, aufgeteilt. Dieses Rechennetz ist eine Annäherung an die entworfene Geometrie. Wie gut es den Grundriss abbildet und wie fein es aufgelöst ist, beeinflusst auch die Ergebnisse.
 
@@ -51,9 +51,9 @@ Für den **Export nach XFLR5 oder FLZ_Vortex** bleibt das trapezbasierte Panelin
 
 ### Automatische Netzgenerierung
 
-Die automatische Netzgenerierung fügt bei starken Änderungen der Flächentiefe zusätzliche Rechensektionen ein. Das verbessert die Interpolation der Profilpolaren. Weitere Einstellungen begrenzen sehr schmale Panels und erlauben es, extrem kleine Flächentiefen an der Spitze aus dem Rechenmodell auszunehmen.
+Die automatische Netzgenerierung fügt bei starken Änderungen der Flächentiefe zusätzliche Hilfssektionen ein. Das verbessert die Interpolation der Profilpolaren. Weitere Einstellungen begrenzen sehr schmale Panels und erlauben es, extrem kleine Flächentiefen an der Spitze aus dem Rechenmodell auszunehmen.
 
-Warum ist die kleine Flächentiefe an der Spitze ein Thema? Bei gleicher Geschwindigkeit sinkt die Reynolds-Zahl proportional zur Flächentiefe – an schmal auslaufenden Modellflugflächen bis unter 10.000. Dort sind berechnete Profilpolaren häufig nur eingeschränkt belastbar, wobei es keine allgemeingültige Grenze gibt. Hinzu kommen dreidimensionale Strömungseffekte wie Querströmungen: Die VLM erfasst zwar die dreidimensionalen Auftriebseffekte, die ergänzenden 2D-Profilpolaren beschreiben die lokale Strömung aber nur näherungsweise. Deshalb ist es meist sinnvoll, den äußersten Bereich mit sehr kleiner Flächentiefe auszunehmen, statt unsichere Ergebnisse in die Gesamtbewertung einfließen zu lassen.
+Warum ist die kleine Flächentiefe an der Spitze ein Thema? Bei gleicher Geschwindigkeit sinkt die Reynolds-Zahl proportional zur Flächentiefe – an schmal auslaufenden Modellflugflächen bis unter 10.000. Dort sind berechnete Profilpolaren häufig nur eingeschränkt belastbar oder nicht mehr berechenbar, wobei es keine allgemeingültige Grenze gibt. Hinzu kommen dreidimensionale Strömungseffekte wie Querströmungen: Die VLM erfasst zwar die dreidimensionalen Auftriebseffekte, die ergänzenden 2D-Profilpolaren beschreiben die lokale Strömung aber nur näherungsweise. Deshalb ist es meist sinnvoll, den äußersten Bereich mit sehr kleiner Flächentiefe auszunehmen, statt unsichere Ergebnisse in die Gesamtbewertung einfließen zu lassen.
 
 Diese Einstellungen verändern nur das Rechenmodell, nicht den entworfenen Grundriss. Bei Geometrieänderungen wird das Netz für die VLM-Berechnung automatisch neu erzeugt.
 
@@ -70,7 +70,7 @@ Version 5 ermittelt dafür die Widerstandsverteilung entlang der Spannweite. Der
 
 Den induzierten Widerstand ermittelt PC2 mit einer **Far-Field-Analyse in der Trefftz Plane**, wie sie auch in XFLR5 verwendet wird. Anschaulich wird dabei die Wirkung der Wirbelschleppe weit hinter der Tragfläche ausgewertet, statt den Widerstand unmittelbar an der Oberfläche zu bestimmen.
 
-Aus den Beiträgen über die Spannweite ergibt sich der Gesamtwiderstand der Tragfläche für einen Betriebspunkt, also für eine bestimmte Fluggeschwindigkeit und einen bestimmten Anstellwinkel.
+Aus den Beiträgen über die Spannweite ergibt sich der Gesamtwiderstand der Tragfläche für einen Betriebspunkt, also für einen bestimmten Anstellwinkel und die zugehörige Fluggeschwindigkeit.
 
 ### Vom Betriebspunkt zur Tragflächenpolare
 
@@ -78,22 +78,35 @@ Mit dem Auftriebsbeiwert `CL` und dem Widerstandsbeiwert `CD` lässt sich nun au
 
 Hier gilt die Abgrenzung vom Anfang: PC2 zeigt die Gleitzahl **der Tragfläche allein**. Ein Wert von beispielsweise 30 bedeutet also nicht, dass das fertige Modell aus einem Meter Höhe 30 Meter weit gleiten wird. Dazu fehlen in der Rechnung unter anderem die Widerstände von Rumpf und Leitwerk.
 
-Wird die Berechnung für viele kleine Anstellwinkelschritte wiederholt, entsteht eine Tragflächenpolare. PC2 verwendet dafür eine T1-Polare: Die Geschwindigkeit bleibt konstant, während sich Anstellwinkel und Auftrieb ändern.
+Wird die Berechnung für viele Anstellwinkel wiederholt, entsteht eine Tragflächenpolare. Mit Version 5.0.2 ergänzt PC2 die bisherige T1-Polare um eine T2-Polare. Beide Varianten beschreiben unterschiedliche Flugbedingungen.
+
+#### T1: konstante Geschwindigkeit
+
+Bei einer T1-Polare bleibt die Fluggeschwindigkeit konstant. Mit dem Anstellwinkel ändern sich Auftrieb und Auftriebsbeiwert. So lässt sich vergleichen, wie sich die Tragfläche bei fester Geschwindigkeit verhält.
 
 <img src="../images/vlm_wing_polar.png" width="600" />
 
+#### T2: konstanter Auftrieb (konstante Flächenbelastung)
+
+Bei T2 bleibt die Flächenbelastung konstant. Im stationären Flug entspricht das einer konstanten Auftriebskraft: Ändert sich der Auftriebsbeiwert, passt PC2 die Geschwindigkeit so an, dass die Tragfläche weiterhin das gleiche Gewicht trägt. Der Auftriebsbeiwert ist dabei nicht konstant, er ändert sich mit dem Anstellwinkel.
+
+Bei kleinen Auftriebsbeiwerten muss die Tragfläche dafür immer schneller angeströmt werden. Gegen `CL = 0` würde die erforderliche Geschwindigkeit unbegrenzt steigen. Deshalb reicht die T2-Polare nur bis hinunter zu `CL = 0.02`.
+
+Bei hohen Auftriebsbeiwerten sinkt die erforderliche Geschwindigkeit. An der Flächenspitze ist die Flächentiefe klein; dadurch kann die Reynolds-Zahl dort schnell unter 10.000 fallen. Profilpolaren sind in diesem Bereich oft unzuverlässig oder fehlen ganz, sodass die Berechnung ungenau werden oder abbrechen kann. Eine sehr schmale Spitze sollte deshalb für die Analyse abgeschnitten werden. Dafür kann im Paneling die Option **Set a minimum chord for tip** aktiviert werden. Sie begrenzt nur das Rechennetz, nicht den entworfenen Grundriss.
+
+<img src="../images/vlm_wing_polar_T2.png" width="600" />
+
+#### Auswertung der Polare
+
 Die Beiträge von Profil- und induziertem Widerstand lassen sich getrennt betrachten. Das hilft zu verstehen, warum eine Änderung nur in einem bestimmten Bereich Vorteile bringt: Bei kleinen Auftriebsbeiwerten fällt häufig der Profilwiderstand stärker ins Gewicht, bei hohen Auftriebsbeiwerten wächst der induzierte Anteil.
 
-Optional markieren **Kennzahlen** charakteristische Punkte wie den kleinsten Widerstandsbeiwert, den größten Auftriebsbeiwert oder die beste Gleitzahl. Für eine vorgegebene Masse oder Flächenbelastung lässt sich außerdem der Betriebspunkt anzeigen, an dem die Tragfläche bei der gewählten Geschwindigkeit das Gewicht trägt. So erhält die Polare einen Bezug zum geplanten Einsatz.
+Optional markieren **Kennzahlen** charakteristische Punkte wie den kleinsten Widerstandsbeiwert, den größten Auftriebsbeiwert oder die beste Gleitzahl. Bei T1 lässt sich außerdem der Betriebspunkt markieren, an dem die Tragfläche bei der gewählten Geschwindigkeit das Gewicht einer vorgegebenen Masse trägt. Bei T2 kann der Betriebspunkt für eine vorgegebene Fluggeschwindigkeit markiert werden. So erhält die Polare einen Bezug zum geplanten Einsatz.
 
 ### Was die Rechnung leisten kann – und was nicht
 
 Die Vortex-Lattice-Methode (VLM) beschreibt zunächst eine reibungsfreie Strömung. Erst die Verbindung mit den Profilpolaren liefert die Informationen über den Profilwiderstand und die Grenzen des lokalen Auftriebs. PC2 nutzt diese Kombination, um unter anderem abzuschätzen, in welchem Bereich der Tragfläche der Strömungsabriss beginnt. Die Polare wird bis zu diesem geschätzten Beginn berechnet – das Verhalten einer bereits abgerissenen Strömung kann sie nicht vorhersagen.
 
 Wie belastbar das Ergebnis ist, hängt deshalb sowohl vom Rechennetz als auch von den zugrunde liegenden Profilpolaren ab. Die Rechnung dient vor allem dazu, die Auswirkungen von Änderungen am Profil oder Grundriss zu beurteilen.
-
-Eine T2-Polare für den stationären Gleitflug, bei der sich die Geschwindigkeit an den jeweiligen Auftrieb anpasst, wurde nicht implementiert, da der zusätzliche Rechenaufwand eine interaktive Analyse zu stark ausbremsen würde.
-
 
 ## Integration von NeuralFoil
 
@@ -105,7 +118,7 @@ Die Wahl zwischen Xfoil und NeuralFoil erfolgt in der Polardefinition. NeuralFoi
 
 ### Demo: Grundriss verändern
 
-In der folgenden Demo wird die Tiefenverteilung einer Tragfläche interaktiv verändert. Parallel zeigt die Verteilung des lokalen Auftriebsbeiwerts, welcher Bereich zuerst sein Auftriebsmaximum erreicht und damit zum Strömungsabriss neigt. So lässt sich direkt untersuchen, wie der Grundriss den erwarteten Beginn des Abrisses beeinflusst.
+In der folgenden Demo wird die Verteilung der Flächentiefe interaktiv verändert. Parallel zeigt die Verteilung des lokalen Auftriebsbeiwerts, welcher Bereich zuerst sein Auftriebsmaximum erreicht und damit zum Strömungsabriss neigt. So lässt sich direkt untersuchen, wie der Grundriss den erwarteten Beginn des Abrisses beeinflusst.
 
 Im Hintergrund läuft dabei eine umfangreiche Rechenkette ab: Das Netz wird aktualisiert, benötigte Zwischenprofile werden gestrakt und deren Polaren mit NeuralFoil ermittelt. Die anschließende VLM-Rechnung verwendet die interpolierten Polarenwerte für jeden Streifen entlang der Spannweite.
 
@@ -145,8 +158,6 @@ In der Delta-Polare kommt schließlich alles zusammen: vom Grundriss über den P
 
 
 Damit sind wir wieder bei der Frage vom Anfang: Was bringt eine kleine Änderung an der Tragfläche? Version 5 macht es leichter, dieser Frage nachzugehen und die Zusammenhänge besser zu verstehen.
-
-Probiert es an einem eigenen Entwurf aus: den bisherigen Stand als Referenz laden, eine Idee umsetzen und schauen, was sich verändert.
 
 Viel Erfolg mit PlanformCreator2 5.0 :rocket:
 

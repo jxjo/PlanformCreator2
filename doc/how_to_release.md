@@ -3,14 +3,14 @@
 A short guide for developers how to create a new release
 
 ### Bump Version 
-- Manually set `__version__` in app.py. This will be read by Hatch ...
+- Set `__version__` in `app.py` (read by Hatch)
 
-### Test package and win_exe generation
+### Test Build
 
-- Run `dev/package_build.bat` to create package wheel
-  - Ensure pytest is not running with argument `-m "not slow"` to include long running tests
-  - Check name of wheel in directory `./dist`
-  - Local installation of the package in a new virtual environment  
+- Run all tests including slow ones (no `-m "not slow"`)
+- Run `dev/package_build.bat` to create the package wheel
+  - Check the wheel name in `./dist`
+  - Install it in a new virtual environment  
     ```
     python -m venv .venv
     .venv\scripts\activate
@@ -18,28 +18,21 @@ A short guide for developers how to create a new release
     .venv\scripts\deactivate
     ```
 
-- Run `win_build_exe.bat` to create Windows -onedir exe 
-  - Ensure pyinstaller option `--noconsole` is set to have no console window during runtime
-  - Check Pyinstaller -onedir result in `./dist`
-  - Build against the published AirfoilEditor package installed from the package index, not an editable checkout, local archive or Git/URL installation. The build preflight rejects direct installations and source-checkout import overrides.
-  - Use `py -3 dev\win_build.py check` to check the installed version against the AirfoilEditor requirement in `pyproject.toml` and verify the package origin without building. These checks use local installation metadata; they do not verify the package against PyPI online.
-  - Shared UI icons are collected explicitly from AirfoilEditor's resolved icons directory.
-  - Check that `_internal/airfoileditor/icons` contains the light and dark icons, and verify them in both apps.
+- Run `win_build_exe.bat` to create the Windows -onedir exe
+  - Pyinstaller option `--noconsole` must be set (no console window)
+  - Build against the AirfoilEditor package from the package index, not an editable checkout, local archive or Git/URL installation (the preflight rejects these)
+  - `py -3 dev\win_build.py check` verifies version and origin of the installed AirfoilEditor without building (local metadata only, no PyPI lookup)
+  - Check that `./dist` contains the -onedir result and that `_internal/airfoileditor/icons` has the light and dark icons; verify them in both apps
 
-- Run `win_build_installer.bat` to build Windows installer
-  - Run ...setup.exe and install app on Desktop 
-  - Uninstall app 
+- Run `win_build_installer.bat`, install the setup.exe on the Desktop and uninstall it again
 
 ### Finishing Development
 
-- Check still any `logger.setLevel(logging.DEBUG)` active (not commented out)
-- Last look on 'Spell Checker' output to fix typos
+- Make sure no `logger.setLevel(logging.DEBUG)` is active (not commented out)
 
 ### Preparing Sources
 
-- Final check `__version__` in app.py
-- Update `README.md` - check version, text changes, images still actual, dependencies
-- Update `README_PyPi.md` - check version, text changes, images still actual, dependencies
+- Update `README.md` and `README_PyPi.md`: version, text changes, images, dependencies
 - Create `README.pdf` for Windows exe distribution using 'Markdown PDF: Export' extension
 - Update `CHANGELOG.md` 
 - Final commit and push of dev branch
@@ -60,25 +53,14 @@ A short guide for developers how to create a new release
 
 --- 
 
-### Package and win_exe generation
+### Build Release Artifacts
 
-- Run `dev/package_build.bat` to create package wheel using Hatch 
-  - Ensure pytest is not running with argument `-m "not slow"` to include long running tests
-  - Check name of wheel in directory `./dist`
-
-- Run `win_build_exe.bat` to create Windows -onedir exe 
-  - Ensure pyinstaller option `--noconsole` is set to have no console window during runtime
-  - Check Pyinstaller -onedir result in `./dist`
-
-- Run `win_build_installer.bat` to build Windows installer
-  - Run ...setup.exe and install app on Desktop 
-  - Uninstall app 
+- Repeat the steps of 'Test Build' on main (wheel, win_exe, installer)
 
 ### Package upload to Pypi 
 
-- Run `dev/package_to_PyPI.bat` to upload package wheel to PyPi using Hatch
-  - Ensure pytest is not running with argument `-m "not slow"` to include long running tests
-  - Check https://pypi.org/project/airfoileditor/ that new version is available
+- Run `dev/package_to_PyPI.bat` to upload the wheel to PyPI using Hatch
+  - Check https://pypi.org/project/planformcreator2/ that the new version is available
 
 ### New Release on Github
 
@@ -88,9 +70,6 @@ A short guide for developers how to create a new release
 - 'Set as the latest release'
 - 'Publish'
 
----
-
-### Release information on RCN
 
 ---
 Done!

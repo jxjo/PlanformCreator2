@@ -9,7 +9,8 @@
 
 Version 5.0 integrates [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) as a fast alternative to Xfoil for airfoil polar generation. Wing analysis now includes drag calculation and glide performance estimates, as well as comparison with a reference wing.
 
-For an introduction to the new features, their background and interactive demos, see [About Version 5.0](doc/About_5.0_en.md).
+> [!TIP]
+> **New to wing analysis?** Start with [About Version 5.0](doc/About_5.0_en.md). It explains in plain terms how paneling, drag and T1/T2 polars work, what the results can and cannot tell you, and shows interactive demos.
 
 **PlanformCreator2** (PC2) is an app for parametric wing planform design and wing performance analysis, with a focus on model aircraft. Its interactive workflow combines geometry design with aerodynamic feedback to help compare and refine wing designs.
 
@@ -32,6 +33,7 @@ For an introduction to the new features, their background and interactive demos,
 * Identify critical wing regions where airfoils reach their maximum lift coefficient and stall is expected to begin
 * Calculate wing drag and estimate glide performance
 * Evaluate wing pitching moment
+* Analyze wing polars at constant airspeed (T1) or constant wing loading (T2)
 * Compare performance with a reference wing to assess design changes
 * Export the wing's panel mesh and airfoils to Xflr5, flow5 and FLZ_vortex for further analysis
 
@@ -159,6 +161,8 @@ For independent control of flap depth, define a separate hinge line using hinge 
 ### Export as DXF File
 Export the planform as a DXF file for use in CAD. Airfoils can optionally be included in the drawing, exported separately as `.dat` files, or both.
 
+The hinge line can also be included in the DXF export.
+
 An optional common trailing-edge thickness (TE gap), specified in millimeters, reduces the need to adjust individual airfoils in CAD.
 
 <img src="images/dxf_view.png" width="800" />
@@ -167,7 +171,7 @@ An optional common trailing-edge thickness (TE gap), specified in millimeters, r
 
 ### Export as CSV File
 
-Export wing section geometry, including spanwise positions and leading- and trailing-edge coordinates, as a CSV file for further processing in tools such as Excel.
+Export wing-section geometry as CSV.
 
 
 ## Airfoils and Polars
@@ -199,7 +203,7 @@ PC2 supports two methods for generating airfoil polars:
 * **NeuralFoil** provides fast predictions, making it useful for interactive exploration of airfoil and wing designs.
 * **Xfoil**, run through Worker from the [Xoptfoil2 project](https://jxjo.github.io/Xoptfoil2), generates polars in background tasks and supports multi-threaded calculation of polar sets.
 
-Choose the calculation method and flow conditions in the polar definition. Polars are generated on demand rather than requiring a separate preparation step. For both methods, `auto_range` adjusts the angle-of-attack range to cover the T1 polar from minimum to maximum lift coefficient. Xfoil-format polar files can also be imported into Xflr5.
+Choose the calculation method and flow conditions in the polar definition. Polars are generated on demand, and Xfoil-format polar files can also be imported into Xflr5.
 
 Define the Reynolds number at the root section. PC2 scales it by the local chord length at each other section, so the resulting polar set represents consistent flow conditions along the wing.
 
@@ -279,13 +283,17 @@ Do not forget to adjust the plane mass in FLZ before running a calculation.
 
 Aero analysis connects local aerodynamic behavior with the performance of the complete wing. Spanwise results help assess lift distribution and stall onset at a selected angle of attack, while wing polars show performance over a range of operating points.
 
-The analysis uses the panel mesh and a T1 polar definition for the root airfoil. This defines constant-speed conditions, with Reynolds numbers scaled to the local chord along the span.
+The analysis uses the panel mesh and supports T1 and T2 polar definitions for the root airfoil. T1 defines constant-airspeed conditions, with Reynolds numbers scaled to the local chord along the span. T2 defines constant wing loading; airspeed varies between operating points as wing lift changes.
+
+T2 polars are limited to `CL` of 0.02 and above. At high `CL` the airspeed and the Reynolds numbers drop, especially at the wing tip, so set a minimum chord for tip in Paneling. [About Version 5.0](doc/About_5.0_en.md#t2-constant-lift-constant-wing-loading) explains how to read T1 and T2 results and where the analysis reaches its limits.
 
 ### VLM Analysis
 
 The vortex lattice method (VLM) calculates the three-dimensional flow effects of the wing using its panel mesh. The resulting circulation and induced flow determine the lift distribution and the effective angle of attack along the span.
 
 A purely inviscid VLM assumes a linear lift response and cannot determine stall onset on its own. PC2 combines the VLM solution with two-dimensional airfoil polars from NeuralFoil or Xfoil in a **viscous loop**. The local effective angles of attack are used to evaluate the airfoil lift response, and the VLM solution is iteratively adjusted to account for its nonlinearity.
+
+Inspect panel pressure coefficients (`Cp`) for the selected operating point.
 
 <img src="./images/vlm_viscous_loop.png" width="400" />
 
@@ -312,17 +320,17 @@ Setting the angle of attack to its automatically determined maximum highlights t
 
 Show the chord distribution alongside the aerodynamic results to adjust it interactively and assess how the loading and critical regions move. This makes it possible to refine the planform for the intended stall progression, for example by reducing the tendency toward tip stall.
 
-The current operating point can be exported as a CSV file with one row per wing stripe. Program, plane and polar name as well as the overall wing results are written in columns, so the file is a plain table. Spanwise data include lift, drag, moment and effective angles of attack.
+Export spanwise operating-point results and wing totals as CSV.
 
 ### Wing Polar
 
-A wing polar combines operating points over a range of angles of attack at the constant speed defined by the selected T1 polar. PC2 calculates the polar up to the estimated onset of stall.
+Wing polars show performance over a range of angles of attack, up to the estimated onset of stall.
 
-Different variable combinations reveal different aspects of performance: `CL` versus `CD` shows the drag polar, while `CL/CD` versus `CL` shows where the wing achieves its best glide ratio. Pitching-moment results describe how the wing's moment varies over the operating range. Airfoil and induced drag contributions are shown separately to understand what limits performance.
+Different variable combinations reveal different aspects of performance: `CL` versus `CD` shows the drag polar, while `CL/CD` versus `CL` shows where the wing achieves its best glide ratio. Pitching-moment polars show total wing moment and its lift and airfoil contributions. Airfoil and induced drag contributions are shown separately to understand what limits performance.
 
 Optional **key performance indicators** mark characteristic values such as maximum `CL`, minimum `CD` and maximum `CL/CD`, depending on the selected diagram. A level-flight point can also be shown for a specified mass or wing loading, identifying the operating point where wing lift balances weight at the selected speed.
 
-The wing polar can be exported as a CSV file with one row per operating point. Program, plane and polar name are written in columns, so the file is a plain table which can be used directly in Excel or other tools. Operating points close to stall, where the airfoil polars no longer provide drag and moment, are not exported.
+Export wing-polar results as CSV.
 
 <img src="images/vlm_wing_polar.png" width="600" />
 
@@ -333,7 +341,7 @@ Use a reference wing to assess a design against an existing baseline rather than
 
 Reference geometry can be used without scaling or matched to selected dimensions of the current wing: span and area, root chord and area, or root chord and span. Choose the matching conditions to suit the comparison.
 
-The reference results are overlaid on the spanwise diagrams and wing polars. Additional **delta diagrams** show the differences over the shared operating range. For example, comparing `CD` and `CL/CD` at the same `CL` reveals where a design reduces drag or improves glide ratio, and where it introduces a trade-off.
+The reference results are overlaid on the spanwise diagrams and wing polars. Additional **delta diagrams** show the differences over the shared operating range and mark ranges where no comparison is available. For example, comparing `CD` and `CL/CD` at the same `CL` reveals where a design reduces drag or improves glide ratio, and where it introduces a trade-off.
 
 Drag and glide-ratio deltas are expressed as percentages relative to the reference: negative drag differences and positive glide-ratio differences indicate an improvement.
 

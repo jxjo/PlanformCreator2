@@ -45,7 +45,7 @@ VLM_Polar_CacheEntry = tuple[Polar_Definition, 'VLM_Polar']
 
 import logging
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
+# logger.setLevel(logging.DEBUG)
 
 
 #-------------------------------------------------------------------------------

@@ -4,21 +4,28 @@ All notable changes to this project will be documented in this file.
 
 ## 5.0.2
 
-### Added 
+### Added
 
-- Planform: Reference-line kinks for trapezoidal planforms
-- Paneling: Export of a flow5 plane with the wing and its airfoils
-- Paneling: Short "How To" guides for the Xflr5 and flow5 exports, linked from the export dialogs
-- VLM: T2 (constant lift) polars
-- Aero Analysis: Polar delta diagram shows regions where no delta is available (e.g. CL < 0, stall) and is linked to its polar diagram
-- Aero Analysis: Export of the wing polar as CSV file
+- VLM: T2 polars at fixed wing loading, with airspeed varying between operating points
+- VLM: Wing pitching-moment polars show total moment and its airfoil and lift contributions
+- Aero Analysis: Polar delta diagrams identify ranges where no comparison is available
+- Aero Analysis: Export wing polars to CSV
+- Paneling: View panel pressure coefficients (Cp) for the selected operating point
+- Paneling: Export a flow5 plane with the wing and its airfoils
+- Paneling: Added short guides to the XFLR5 and flow5 exports, accessible from their export dialogs
+- Planform: Support reference-line kinks on trapezoidal planforms
+- Planform: Show leading- and trailing-edge angles at the root
+- DXF export: Make the hinge line optional
 
 ### Fixed
 
-- Aero Analysis: Level flight marker is no longer shown in the polar delta diagram where no delta is available
-- VLM: Stall limit uses the lower cl max of VLM and normal airfoil polar, so drag and moment are available up to the end
-- DXF export: Airfoils only blended based on chord are dashed and marked with a hint, airfoil labels are rotated
-- CSV exports: All CSV exports are plain tables with units in the column names. 
+- Aero Analysis: Hide the level-flight marker in the polar delta diagram when no comparison is available
+- VLM: Determine stall using the lower maximum lift coefficient from the forced-transition and normal airfoil polars
+- VLM: Remove visual artefacts from the polar delta diagram
+- DXF export: Show airfoils blended by chord only with dashed lines and a hint; rotate airfoil labels for readability
+- CSV export: Write CSV files as plain tables and include units in column headers
+- Correct flap-group behavior in an edge case
+- Many minor fixes and improvements
 
 
 ## 5.0.1

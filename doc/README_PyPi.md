@@ -27,9 +27,9 @@
 * Generate trapezoidal meshes or Smooth meshes for Bezier-based planforms
 * Calculate spanwise lift, drag and pitching moment using VLM combined with airfoil polar data
 * Identify critical wing regions where stall is expected to begin
-* Evaluate T1 wing polars, glide performance and key performance indicators
+* Evaluate wing polars at constant airspeed (T1) or constant wing loading (T2), glide performance and key performance indicators
 * Compare results with an elliptical reference planform or another PC2 design
-* Export the wing's trapezoidal panel mesh and airfoils to Xflr5 and FLZ_vortex for further analysis
+* Export the wing's trapezoidal panel mesh and airfoils to Xflr5, flow5 and FLZ_vortex for further analysis
 
 The built-in analysis supports wing design exploration and comparison; it is not a complete aircraft-performance prediction or a post-stall flow model.
 
