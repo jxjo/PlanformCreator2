@@ -1108,7 +1108,7 @@ class Item_VLM_OpPoint (Item_Abstract):
             range_max = range_limit (max_val, default=1, step=0.5)
             range_min = range_limit (min_val, default=0, step=-0.5)
         elif VLM_Var.CD in vars:
-            range_max = range_limit (max_val, default=0.1, step=0.05)
+            range_max = range_limit (max_val, default=0.05, step=0.05)
             range_min = 0  
         elif VLM_Var.DRAG_SPAN in vars:
             range_max = range_limit (max_val, default=2, step=0.5)
@@ -1476,10 +1476,8 @@ class Item_VLM_Polar (Item_Abstract):
             self.legend.anchor (itemPos=(1,0), parentPos=(1,0), offset=(-10,10))        # right, top 
 
         # reduce vertical spacing 
-        l : QGraphicsGridLayout = self.legend.layout
-        l.setVerticalSpacing(-5)
-
-
+        if self.legend:
+            self.legend.set_vertical_spacing(-5)
 
 
 
@@ -1740,6 +1738,7 @@ class Item_Wing (Item_Abstract):
         self._show_full_wing = True
 
         super().__init__(*args, **kwargs)
+        self.app_model.sig_wing_meta_changed.connect (self.plot_title)
 
 
     @override
@@ -1929,7 +1928,7 @@ class Item_Wing_Airfoils (Item_Abstract):
         """ override to set legend cols"""
         super().refresh()
         if self.legend:
-            self.legend.setColumnCount (4)
+            self.legend._legend.setColumnCount (4)
             self.legend.setOffset ((-10, 1))
 
 
@@ -2067,10 +2066,10 @@ class Item_Wing_Performance (Item_Abstract):
         vlm_polar = self.app_model.cur_vlm_polar
         if vlm_polar.is_T1:
             speed = vlm_polar.vtas
-            subtitle = f"Flight speed: {speed:.1f} m/s" if speed is not None else "Flight speed not available"
+            subtitle = f"T1, Flight speed: {speed:.1f} m/s" if speed is not None else "Flight speed not available"
         elif vlm_polar.is_T2:
-            load = vlm_polar.t2_wing_load
-            subtitle = f"Wing load: {load:.1f} kg/m²" if load is not None else "Wing load not available"
+            load = vlm_polar.t2_wing_load * 10.0
+            subtitle = f"T2, Wing load: {load:.1f} g/dm²" if load is not None else "Wing load not available"
         else:
             subtitle = "No VLM polar available"
         return super().plot_title (subtitle=subtitle, **kwargs)
@@ -2179,9 +2178,7 @@ class Item_Airfoils (Item_Abstract):
 
         # reduce vertical spacing of legend as there can be many airfoils
         if self.legend:
-            l : QGraphicsGridLayout = self.legend.layout
-            l.setVerticalSpacing(-5)
-
+            self.legend.set_vertical_spacing(-5)
 
     @property
     def airfoil_artist (self) -> Airfoil_Artist:
@@ -2617,8 +2614,8 @@ class Item_Polars (Item_Abstract):
             self.legend.anchor (itemPos=(1,0), parentPos=(1,0), offset=(-10,10))        # right, top 
 
         # reduce vertical spacing 
-        l : QGraphicsGridLayout = self.legend.layout
-        l.setVerticalSpacing(-5)
+        if self.legend:
+            self.legend.set_vertical_spacing(-5)
 
 
 
@@ -3565,7 +3562,6 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
         diag = Polar_Definition_Dialog (self.panel_aero, polar_def, 
                                         is_new=is_new, 
                                         fixed_chord=chord, 
-                                        polar_type_fixed=True,
                                         allow_transition=False,
                                         parentPos=(0.95, 0.5), dialogPos=(0,0.5))
 
@@ -3581,6 +3577,16 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
 
         # polar_def could have been added -ensure it is set as current
         self.app_model.set_cur_polar_def (polar_def)                
+
+
+    def _on_flight_point_changed (self):
+        """ handle changed flight point - inform parent"""
+        artist : VLM_Polar_Artist
+        for artist in self._get_artist (VLM_Polar_Artist):
+            artist.refresh ()
+        for artist in self._get_artist (VLM_Polar_Delta_Artist):
+            artist.refresh()
+        self.panel_polar.refresh()           # refresh wing load, mass 
 
 
     def _format_polar_def (self, polar_def : Polar_Definition) -> str:
@@ -3689,12 +3695,13 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
             ToolButton (l,r,c+1, icon=Icon.EDIT,   set=self._edit_polar_def, 
                         disable=lambda: not self.app_model.cur_polar_def,           
                         toolTip="Change the settings of this polar definition")                              
-            # ToolButton (l,r,c+2, icon=Icon.DELETE, set=self._delete_polar_def,
-            #             disable=lambda: not self.wing.vlm_data_available or  
-            #                             len(self.polar_def_list) <= 1,          # wait until VLM ended
-            #             toolTip="Delete this polar definition")                              
-            # r += 1
-            ToolButton (l,r,c+2, icon=Icon.ADD, set=self._add_polar_def,
+            ToolButton (l,r,c+2, icon=Icon.DELETE, set=self._delete_polar_def,
+                        disable=lambda: not self.wing.vlm_data_available or  
+                                        len(self.polar_def_list) <= 1,          # wait until VLM ended
+                        toolTip="Delete this polar definition")                              
+            r += 1
+            ToolButton (l,r+1,c, icon=Icon.ADD, set=self._add_polar_def,
+                        disable=lambda: len (self.polar_def_list) >= Polar_Definition.MAX_POLAR_DEFS,
                         toolTip="Add a polar definition <br><br>" +
                         "The root polar and the wing-section Reynolds number are used to match " +
                         "the VLM polar of the airfoil at the wing section.")                              
@@ -3739,7 +3746,7 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
                                      bool (self.app_model.cur_vlm_polar_available and
                                            self.app_model.cur_vlm_polar_available.is_T2),
                         toolTip="Set the aircraft mass used for the level-flight point.")
-            mass.sig_changed.connect (self.refresh)        # refresh diagram
+            mass.sig_changed.connect (self._on_flight_point_changed)        # refresh diagram
             r += 1
             load = FieldF   (l,r,c+1, lab="Wing Load", width=90, step=1, lim=(1, 500), dec=1, unit="g/dm²",
                         obj=lambda: self.wing, prop=Wing.wing_loading,
@@ -3747,7 +3754,7 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
                                      bool (self.app_model.cur_vlm_polar_available and
                                            self.app_model.cur_vlm_polar_available.is_T2),
                         toolTip="Set the wing loading used for the level-flight point.")
-            load.sig_changed.connect (self.refresh)        # refresh diagram
+            load.sig_changed.connect (self._on_flight_point_changed)        # refresh diagram
             r += 1
             CheckBox (l,r,c, colSpan=4, text="Flight speed point for ...",
                       get=lambda: self.show_level_flight, set=self.set_show_level_flight,
@@ -3762,7 +3769,7 @@ class Diagram_Aero_Analysis (Diagram_Abstract):
                                          not (self.app_model.cur_vlm_polar_available and
                                               self.app_model.cur_vlm_polar_available.is_T2),
                             toolTip="Flight speed for the marked T2 operating point.")
-            speed.sig_changed.connect (self.refresh)
+            speed.sig_changed.connect (self._on_flight_point_changed)
 
             r += 1
             CheckBox (l,r,c, colSpan=4, text="Delta to reference planform", fontSize=size.HEADER_SMALL,

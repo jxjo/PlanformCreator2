@@ -405,7 +405,8 @@ class Panel_Wing (Panel_Planform_Abstract):
         l = QGridLayout()
         r,c = 0, 0 
         Field  (l,r,c, lab="Name", colSpan=3,
-                obj=lambda: self.wing, prop=Wing.name)
+                get=lambda: self.wing.name, set=self._set_wing_name,
+                signal=False)
         Button (l,r,c+4, text="Descr", width=75, set=self._edit_description)
         r += 1
         FieldF (l,r,c, lab="Wing Span", width=85, unit="mm", step=10, lim=(10, 20000), dec=0,
@@ -429,12 +430,18 @@ class Panel_Wing (Panel_Planform_Abstract):
         return l 
 
 
+    def _set_wing_name (self, name: str):
+        """Set the wing name without invalidating its aerodynamic calculation."""
+        self.wing.set_name (name)
+        self.app_model.notify_wing_meta_changed ()
+
+
     def _edit_description (self):
         """ open little text editor to edit description"""
 
         diag = Dialog_Description (self, self.wing, 
                                          parentPos=(1.0, 0.4), dialogPos=(0,1))
-        diag.sig_final_changed.connect (self.app_model.notify_planform_changed)         
+        diag.sig_final_changed.connect (self.app_model.notify_wing_meta_changed)
         diag.show ()
 
 

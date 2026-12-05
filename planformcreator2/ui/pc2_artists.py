@@ -12,7 +12,6 @@ import html
 
 from PyQt6.QtGui                import QColor, QFont, QImage, QBrush, QPen, QTransform, QPainterPath, QPainter
 from PyQt6.QtCore               import Qt, pyqtSignal
-from PyQt6.QtWidgets            import QGraphicsRectItem
 
 import pyqtgraph as pg
 
@@ -27,7 +26,7 @@ from ..model.wing_reference     import Reference_Wing
 from ..model.planform           import (Planform, N_Distrib_Bezier,
                                         WingSection, WingSections, Flaps, Flap)
 from ..model.image_definition   import Image_Definition
-from ..model.VLM_wing           import VLM_OpPoint, VLM_Polar, VLM_Var, VLM_Wing, VLM_KPI
+from ..model.VLM_wing           import VLM_OpPoint, VLM_Polar, VLM_Var, VLM_Wing, VLM_KPI, RE_MIN
 from ..model.planform_mesh      import Planform_Mesh, Mesh_Strategy
 
 
@@ -105,27 +104,25 @@ def pen_vlm_var (xyvars : tuple[VLM_Var, VLM_Var], is_main_polar=True) -> QPen:
             color, width, alphaF = COLOR_REF_PC2, 1.0, 1.0
             style = Qt.PenStyle.SolidLine    
 
-    elif ('MAX' in main_var.name or 'MIN' in main_var.name):
-        if is_main_polar:
-            color, width, alphaF = COLOR_CRITICAL, 1.0, 1.0
-        else:
-            color, width, alphaF = COLOR_CRITICAL, 1.0, 0.5
-        style = Qt.PenStyle.DashDotLine
-
     elif 'IND' in main_var.name or 'VLM' in main_var.name:
         if is_main_polar:
             color, width, alphaF = 'firebrick', 1.0, 1.0
         else:
             color, width, alphaF = 'firebrick', 1.0, 0.8
+
     elif 'AIRFOIL' in main_var.name:
         if is_main_polar:
             color, width, alphaF = 'aquamarine', 1.0, 1.0
         else:
-            color, width, alphaF = 'aquamarine', 1.0, 0.8
+            color, width, alphaF = COLOR_REF_PC2, 1.0, 0.8
+
     elif main_var == VLM_Var.ALPHA:
         color, width, alphaF = 'dodgerblue', 1.0, 1.0
     else:
         color, width, alphaF = 'gray', 1.0, 1.0
+
+    if ('MAX' in main_var.name or 'MIN' in main_var.name):
+        style = Qt.PenStyle.DashDotLine
 
     qcolor = QColor (color)
     qcolor.setAlphaF (alphaF)
@@ -1459,6 +1456,10 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
         if aPlot in self.available_plots:
             self._current_plot = aPlot
 
+    @property
+    def vars (self) -> list[VLM_Var]:
+        """ return the list of VLM_Var for the current plot """
+        return self.available_plots[self.current_plot]
 
     def _plot (self): 
 
@@ -1471,100 +1472,98 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
         if not self.wingSections.strak_done:
             self.wingSections.do_strak (geometry_class=GEO_BASIC)
 
-        # collect main polar and reference polar (if defined)
-        vlm_polars = [(self.vlm_polar, self.opPoint)]
+        # plot opPoint of the main 
+
+        self._plot_opPoint (self.vlm_polar, self.opPoint, self.vars)
+
+        # plot total wing values
+        self._plot_wing_values (self.vlm_polar, self.vars, self.opPoint.aero_results)
+
+        # error message for error in VLM calculation 
+        if self.opPoint.has_vlm_error:
+            text = 'VLM error occurred (often because of distorted panels)'         
+            self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
+
+            mask = self.opPoint.aero_results [VLM_Var.ERROR_MASK]
+            self._plot_critical_stripes (self.opPoint, mask, "VLM error")
+
+        # plot reference polar (if defined)
         if self.ref_vlm_polar is not None and self.ref_opPoint is not None:
-            vlm_polars.append ((self.ref_vlm_polar, self.ref_opPoint))
+            self._plot_opPoint (self.ref_vlm_polar, self.ref_opPoint, self.vars)
 
-        # plot both main and reference polar opPoint 
 
-        for vlm_polar, opPoint in vlm_polars:
 
-            vlm_wing = vlm_polar.vlm_wing
+    def _plot_opPoint (self, vlm_polar: VLM_Polar, opPoint : VLM_OpPoint, vars: list[VLM_Var]):
+        """Plot the selected vars along span"""
 
-            # is polar ready to show results - all section polars generated and loaded?
-            if not vlm_polar.is_ready:
-                n_running = Polar_Task.get_total_n_polars_running()
-                if n_running > 0:
-                    self._plot_text (f"Generating airfoil polars... ({n_running} running)", color= "dimgray", fontSize=self.SIZE_HEADER, itemPos=(0.5, 1))
-                elif vlm_polar.error_reason:
-                    text = '<br>'.join (html.escape (reason) for reason in vlm_polar.error_reason)        
-                    self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
-                else:
-                    self._plot_text (f"Polar not ready for opPoint - this should not happen", color= "red",  itemPos=(0.5, 1))
-                return   
+        vlm_wing = vlm_polar.vlm_wing
+        is_main_polar = not vlm_polar.is_reference_polar
 
-            # get vars to plot depending on selected plot
-            vars = self.available_plots[self.current_plot] 
+        # is polar ready to show results - all section polars generated and loaded?
+        if not vlm_polar.is_ready:
+            n_running = Polar_Task.get_total_n_polars_running()
+            if n_running > 0:
+                self._plot_text (f"Generating airfoil polars... ({n_running} running)", color= "dimgray", fontSize=self.SIZE_HEADER, itemPos=(0.5, 1))
+            elif vlm_polar.error_reason:
+                text = '<br>'.join (html.escape (reason) for reason in vlm_polar.error_reason)        
+                self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
+            else:
+                self._plot_text (f"Polar not ready for opPoint - this should not happen", color= "red",  itemPos=(0.5, 1))
+            return   
 
-            # get aero results
-            aero_results = opPoint.aero_results
-            x = aero_results [VLM_Var.Y] * 1000                 # x-axis is always the span-wise y-coordinate in mm
+        # get aero results
+        aero_results = opPoint.aero_results
+        x = aero_results [VLM_Var.Y] * 1000                 # x-axis is always the span-wise y-coordinate in mm
 
-            # plot all opPoint variables 
+        # plot all opPoint variables 
 
-            critical_plotted = False
+        critical_plotted = False
 
-            for i, var in enumerate (vars):
+        for i, var in enumerate (vars):
 
-                pen = pen_vlm_var ((var, VLM_Var.Y), vlm_polar.is_main_polar)
+            pen = pen_vlm_var ((var, VLM_Var.Y), is_main_polar)
 
-                if vlm_polar.is_main_polar and var in [VLM_Var.LIFT_SPAN, VLM_Var.DRAG_SPAN, VLM_Var.MOMENT_SPAN]:
-                    brush_color = pen.color().darker(200)
-                    brush_color.setAlphaF(0.3)
-                    brush = pg.mkBrush (brush_color)
-                else:
-                    brush = None
+            if is_main_polar and var in [VLM_Var.LIFT_SPAN, VLM_Var.DRAG_SPAN, VLM_Var.MOMENT_SPAN]:
+                brush_color = pen.color().darker(200)
+                brush_color.setAlphaF(0.3)
+                brush = pg.mkBrush (brush_color)
+            else:
+                brush = None
 
-                antialias = pen.width() > 1.0
-                if not var==VLM_Var.CL_MIN_AIRFOIL:
-                    label     = str(var) if vlm_polar.is_main_polar else f"Ref: {var}"
-                else:
-                    label     = ""                              # suppress label for CL_MIN_AIRFOIL
-                zValue    = 2 if vlm_polar.is_main_polar else 1
+            antialias = pen.width() > 1.0
+            if not var==VLM_Var.CL_MIN_AIRFOIL:
+                label     = str(var) if is_main_polar else f"Ref: {var}"
+            else:
+                label     = ""                              # suppress label for CL_MIN_AIRFOIL
+            zValue    = 2 if is_main_polar else 1
 
-                values = aero_results [var]
-                if var == VLM_Var.ALPHA_IND:
-                    values = -values                            # xflr5 convention: show induced angle as negative
+            values = aero_results [var]
+            if var == VLM_Var.ALPHA_IND:
+                values = -values                            # xflr5 convention: show induced angle as negative
 
-                xe, ye = self._extend_to_root_and_tip (vlm_wing, x, values)
+            xe, ye = self._extend_to_root_and_tip (vlm_wing, x, values)
 
-                self._plot_dataItem  (xe, ye, pen=pen, name=label, antialias=antialias, zValue=zValue,
-                                    fillLevel=0.0, fillBrush=brush) 
+            self._plot_dataItem  (xe, ye, pen=pen, name=label, antialias=antialias, zValue=zValue,
+                                fillLevel=0.0, fillBrush=brush) 
 
-                if vlm_polar.is_main_polar:
+            if is_main_polar:
 
-                    # plot span border once for all variables of this plot 
-                    if i == 0:
-                        self._plot_span_border (xe)
+                # plot span border once for all variables of this plot 
+                if i == 0:
+                    self._plot_span_border (xe)
 
-                    # plot additional infos 
-                    mask = aero_results [VLM_Var.MAX_MASK]
-                    if var == VLM_Var.CL:
-                        self._plot_critical_Cl_stripes (vlm_wing, aero_results, mask, "Critical range")
-                    elif var == VLM_Var.CL_MAX_AIRFOIL:
-                        self._plot_cl_max_values (vlm_polar, aero_results, pen.color())
-                    elif var == VLM_Var.CL_MIN_AIRFOIL:
-                        if vlm_polar.is_T2:
-                            self._plot_t2_cl_floor ()
-                    elif not critical_plotted:
-                        critical_plotted = True                 # same stripes for all vars - plot once to avoid stacked alpha
-                        self._plot_critical_stripes (vlm_wing, aero_results, mask, "Critical range")
-
-            # - only once for main polar
-
-            if vlm_polar.is_main_polar:
-
-                # plot total wing values
-                self._plot_wing_values (vlm_polar, vars, aero_results)
-
-                # error message for error in VLM calculation 
-                if self.opPoint.has_vlm_error:
-                    text = 'VLM error occurred (often because of distorted panels)'         
-                    self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
-
-                    mask = aero_results [VLM_Var.ERROR_MASK]
-                    self._plot_critical_stripes (vlm_wing, aero_results, mask, "VLM error")
+                # plot additional infos 
+                mask = aero_results [VLM_Var.MAX_MASK]
+                if var == VLM_Var.CL:
+                    self._plot_critical_Cl_stripes (opPoint, mask, "Critical range")
+                elif var == VLM_Var.CL_MAX_AIRFOIL:
+                    self._plot_cl_max_values (opPoint, pen.color())
+                elif var == VLM_Var.CL_MIN_AIRFOIL:
+                    if vlm_polar.is_T2:
+                        self._plot_t2_cl_floor ()
+                elif not critical_plotted:
+                    critical_plotted = True                 # same stripes for all vars - plot once to avoid stacked alpha
+                    self._plot_critical_stripes (opPoint, mask, "Critical range")
 
 
     @staticmethod
@@ -1594,11 +1593,14 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             self._add (line)
 
 
-    def _plot_critical_Cl_stripes (self, vlm_wing : VLM_Wing, results, mask, label):
+    def _plot_critical_Cl_stripes (self, opPoint : VLM_OpPoint, mask, label):
         """Plot the active positive or negative airfoil lift limit over critical stripes."""
 
         if not np.any (mask):
             return
+
+        vlm_wing = opPoint.wing
+        results  = opPoint.aero_results
 
         cl_vlm   = results [VLM_Var.CL_VLM]
         cl_max   = results [VLM_Var.CL_MAX_AIRFOIL]
@@ -1621,11 +1623,14 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
         self._plot_critical_ranges (vlm_wing, results, mask, y_crit, cl_crit, 3, label, width=10)
 
 
-    def _plot_critical_stripes (self, vlm_wing : VLM_Wing, results, mask, label):
+    def _plot_critical_stripes (self, opPoint: VLM_OpPoint, mask, label):
         """Plot masked stripe ranges as thick horizontal markers at y=0."""
 
         if not np.any (mask):
             return
+
+        vlm_wing = opPoint.wing
+        results  = opPoint.aero_results
 
         y = results [VLM_Var.Y]
         b = vlm_wing.stripes_width
@@ -1663,36 +1668,48 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             label = None
 
 
-    def _plot_cl_max_values (self, vlm_polar : VLM_Polar, aero_results: dict, color):
+    def _plot_cl_max_values (self, opPoint : VLM_OpPoint, color):
         """
-        Plot Cl max at wingsection - using the current opPoint's per-stripe
-        CL_MAX_AIRFOIL (interpolated to the section position), so this follows the
-        actual alpha-dependent local Re for T2, not a fixed nominal-Re snapshot. The
-        Re label is the Re VLM_Section_Polar last resolved for this section (the
-        section's one fixed Re for T1; the current opPoint's locally converged Re for
-        T2). In dev mode for a T2 polar, also shows the Re bracket (left..right,
-        clamped?) behind that resolution.
+        Plot interpolated per-stripe Cl max and the section's resolved Re.
+        T2 uses its current local Re; T1 uses its fixed section Re.
+        Highlight Re values below RE_MIN as a warning.
         """
 
         color_max = QColor (color).darker(120)
         color_re  = QColor (self.COLOR_NORMAL).darker(120)
 
-        section_polars = vlm_polar.airfoil_polar_sections
-        sections_y = vlm_polar.vlm_wing.sections_y
+        vlm_polar       = opPoint.polar
+        section_polars  = vlm_polar.airfoil_polar_sections
+        sections_y      = vlm_polar.vlm_wing.sections_y
         x = sections_y * 1000.0
 
-        stripes_y      = aero_results [VLM_Var.Y]
-        stripes_cl_max = aero_results [VLM_Var.CL_MAX_AIRFOIL]
+        results   = opPoint.aero_results
+        stripes_y      = results [VLM_Var.Y]
+        stripes_cl_max = results [VLM_Var.CL_MAX_AIRFOIL]
 
         for i, section_polar in enumerate (section_polars):
 
             cl_max  = float (np.interp (sections_y[i], stripes_y, stripes_cl_max))
+
+            # plot re number - warning if below RE_MIN
+
             re_used = section_polar.last_re_target
             if re_used is None:
                 re_used = section_polar.nominal_re           # not yet resolved - fall back
+            text = f"{re_used / 1000.0:.0f}k"
+            anchor = (0.5, 2.0)
+            if re_used < RE_MIN:
+                if i == len(section_polars) - 1:
+                    text = f"Re {text} is too low"
+                    anchor = (0.1, 2.0)
+                re_label_color = COLOR_WARNING 
+            else:
+                re_label_color = color_re
+            self._plot_point (x[i], cl_max, color=re_label_color, textFill="black", size=0,
+                              text=text, textColor=re_label_color, anchor=anchor)
 
-            self._plot_point (x[i], cl_max, color=color_re, textFill="black", size=0, 
-                              text=f"{re_used / 1000.0:.0f}k", textColor=color_re, anchor=(0.5,2.0))
+            # plot cl max value at the section
+
             self._plot_point (x[i], cl_max, color=color_max, textFill="black", size=0, 
                               text=f"{cl_max:.2f}", textColor=color_max, anchor=(0.5,1.1))
         return
@@ -1728,7 +1745,7 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
 
 
 
-    def _plot_wing_values (self, vlm_polar: VLM_Polar, vars: list, aero_results: dict):
+    def _plot_wing_values (self, vlm_polar: VLM_Polar, vars: list[VLM_Var], aero_results: dict):
         """plot wing values of opPoint """
 
         vlm_wing = vlm_polar.vlm_wing
@@ -1893,61 +1910,66 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
     def _plot (self): 
         """Plot the VLM polar curves in the prepared axes."""
 
-        if not self.vlm_polar:
+        vlm_polar = self.vlm_polar
+        if not vlm_polar:
             self._plot_text (f"Polar not ready... ", color= "dimgray", fontSize=self.SIZE_HEADER, itemPos=(0.5, 1))
             return
 
-        # collect main polar and reference polar (if defined)
-        vlm_polars = [self.vlm_polar]
-        if self.ref_vlm_polar is not None:
-            vlm_polars.append (self.ref_vlm_polar)
+        if not vlm_polar.is_ready:
+            self._plot_polar_not_ready (vlm_polar)
+            return
 
-        for vlm_polar in vlm_polars:
-            
-            # is polar ready to show results - all section polars generated and loaded?
-            if not vlm_polar.is_ready:
-                n_running = Polar_Task.get_total_n_polars_running()
-                if n_running > 0:
-                    self._plot_text (f"Generating airfoil polars... ({n_running} running)", color= "dimgray", fontSize=self.SIZE_HEADER, itemPos=(0.5, 1))
-                elif vlm_polar.error_reason:
-                    text = '<br>'.join (vlm_polar.error_reason)          
-                    self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
-                else:
-                    self._plot_text (f"Polar not ready for opPoint - this should not happen", color= "red",  itemPos=(0.5, 1))
-                return   
+        self._plot_polar (vlm_polar)
 
-            # generate polars if needed
-            vlm_polar.generate_polar()
+        ref_vlm_polar = self.ref_vlm_polar
+        if ref_vlm_polar is not None:
+            if not ref_vlm_polar.is_ready:
+                self._plot_polar_not_ready (ref_vlm_polar)
+                return
+            self._plot_polar (ref_vlm_polar)
 
-            # get additional plots like cd_induced, cd_airfoil etc. depending on selected x,y variables
-            xyVars_list = self._get_additional_plots()
-
-            symbol = "o" if self.show_points else None
-
-            for xyVars in xyVars_list:
-                
-                # plot the polar curve
-                pen       = pen_vlm_var (xyVars, vlm_polar.is_main_polar)
-                antialias = True if pen.width() > 1.0 else False
-                label     = xyVars[1].value + " vs " + xyVars[0].value
-                label     = label if vlm_polar.is_main_polar else "Ref: " + label
-                zValue    = 2 if vlm_polar.is_main_polar else 1
-
-                x,y = vlm_polar.of_vars (xyVars)
-
-                self._plot_dataItem  (x, y, name=label, pen = pen, 
-                                        symbol=symbol, antialias = antialias, zValue=zValue)
-
-        if self.vlm_polar.is_T2:
+        if vlm_polar.is_T2:
             self._plot_t2_cl_floor ()
 
         if self.show_level_flight:
             self._plot_level_flight_point ()
 
         if self.show_kpis:
-            self._plot_kpis(self.vlm_polar.is_T2)
+            self._plot_kpis ()
 
-        self._plot_info (self.vlm_polar, self.xyVars)
+        self._plot_info ()
+
+
+    def _plot_polar (self, vlm_polar: VLM_Polar) -> None:
+        """Plot one ready polar's curves."""
+
+        vlm_polar.generate_polar()
+
+        main_polar = not vlm_polar.is_reference_polar
+        prefix     = "" if main_polar else "Ref: "
+        zValue     = 2 if main_polar else 1
+        symbol     = "o" if self.show_points else None
+
+        for xyVars in self._get_additional_plots():
+            pen   = pen_vlm_var (xyVars, main_polar)
+            label = f"{prefix}{xyVars[1].value} vs {xyVars[0].value}"
+            x, y  = vlm_polar.of_vars (xyVars)
+
+            self._plot_dataItem (x, y, name=label, pen=pen, symbol=symbol,
+                                 antialias=pen.width() > 1.0, zValue=zValue)
+
+
+    def _plot_polar_not_ready (self, vlm_polar: VLM_Polar) -> None:
+        """Show why a polar is not ready to be plotted."""
+
+        n_running = Polar_Task.get_total_n_polars_running()
+        if n_running > 0:
+            self._plot_text (f"Generating airfoil polars... ({n_running} running)", color= "dimgray", fontSize=self.SIZE_HEADER, itemPos=(0.5, 1))
+        elif vlm_polar.error_reason:
+            text = '<br>'.join (vlm_polar.error_reason)
+            self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
+        else:
+            self._plot_text ("Polar not ready for opPoint - this should not happen", color= "red", itemPos=(0.5, 1))
 
 
     def _plot_level_flight_point (self):
@@ -2035,7 +2057,7 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
         return xyVars_list
 
 
-    def _plot_kpis (self, is_T2: bool):
+    def _plot_kpis (self):
         """Plot the key performance indicators (KPIs) for the currently selected polar axes."""
 
         def is_plot_like (xvars : list, yvar: VLM_Var) -> bool:
@@ -2043,6 +2065,7 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
             return (self.xyVars[0] in xvars and self.xyVars[1] == yvar) or (self.xyVars[0] == yvar and self.xyVars[1] in xvars)
 
         kpis = []
+        is_T2 = self.vlm_polar.is_T2
 
         # which kpis should be plotted based on the current xyVars?
         if is_plot_like ([VLM_Var.WING_CL, VLM_Var.WING_ALPHA], VLM_Var.WING_CD):
@@ -2119,13 +2142,14 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
             return round(value, 3)
 
 
-    def _plot_info (self, vlm_polar: VLM_Polar, vars: list):
-        """plot more info depending on vars """
+    def _plot_info (self):
+        """Plot polar information for the currently selected axes."""
 
+        vlm_polar = self.vlm_polar
         vlm_wing = vlm_polar.vlm_wing
 
         # moment reference 
-        if VLM_Var.WING_CM in vars :
+        if VLM_Var.WING_CM in self.xyVars:
             cm_ref_x = vlm_wing.cm_ref_x * 1000.0
             self._plot_text (f"Moment reference x: {cm_ref_x:.1f}mm (at MAC/4)", color="dimgray", fontSize=self.SIZE_SMALL,
                              parentPos = (0,1), itemPos=(0,1), offset=(55,-60))
@@ -3351,10 +3375,39 @@ class Airfoil_Artist (Abstract_Artist_Planform):
                 self._plot_dataItem  (x, y, name=label, pen = pen, antialias = True, zValue=2)
 
         if self.show_data:
-            self._plot_data_table(colors)
+            self._show_data_table (colors)
+        else:
+            self._clear_data_table ()
 
 
-    def _plot_data_table (self, colors: list[QColor]):
+    def _show_data_table (self, colors: list[QColor]):
+        """Show the airfoil data table in the shared legend."""
+
+        table_html = self._data_table_html (colors)
+        if table_html is None:
+            self._clear_data_table ()
+            return
+
+        legend = self._ensure_legend()
+        if not isinstance (legend, Legend_With_Header):
+            raise TypeError ("Airfoil data tables require a Legend_With_Header")
+        legend.set_header_html (table_html, color=QColor(self.COLOR_NORMAL),
+                                size=f"{self.SIZE_NORMAL}pt")
+        legend.adjust_row_heights()
+        legend.setZValue (10)
+
+
+    def _clear_data_table (self):
+        """Clear the airfoil data table from the shared legend."""
+
+        if isinstance (self._pi.legend, Legend_With_Header):
+            self._pi.legend.set_header_html (None)
+            self._pi.legend.setZValue (0)
+
+
+    def _data_table_html (self, colors: list[QColor]) -> str | None:
+        """Return an HTML table with geometry data for the displayed airfoils."""
+
         cell_style = "padding-right: 15px; padding-top: 3px; padding-bottom: 3px"
 
         def cell (text: str, column: int, color: str | None = None) -> str:
@@ -3391,26 +3444,17 @@ class Airfoil_Artist (Abstract_Artist_Planform):
             rows.append(f"<tr>{cells}</tr>")
 
         if not rows:
-            return
+            return None
 
         if self.real_size:
             headers = ("Airfoil", "Section", "Chord", "Thickness")
         else:
-            headers = ("Airfoil", "Section", "Thickness", "Position",
-                       "Camber", "Position")
+            headers = ("Airfoil", "Section", "Thickness", "at",
+                       "Camber", "at")
         header_row = "<tr>" + "".join (
             cell(header, i, self.COLOR_LEGEND)
             for i, header in enumerate(headers)) + "</tr>"
-        table = '<table cellspacing="0" cellpadding="0">' + header_row + "".join(rows) + "</table>"
-        label = pg.LabelItem(table, color=QColor(self.COLOR_NORMAL), size=f"{self.SIZE_NORMAL}pt")
-        background = QGraphicsRectItem(label.boundingRect(), label)
-        background.setPen(pg.mkPen(None))
-        background.setBrush(pg.mkBrush(0, 0, 0, 180))
-        background.setZValue(-1)
-        label.setParentItem(self._pi)
-        label.anchor(itemPos=(1,0), parentPos=(1,0), offset=(-20,40))
-        label.setZValue(5)
-        self._plots.append(label)
+        return '<table cellspacing="0" cellpadding="0">' + header_row + "".join(rows) + "</table>"
 
 
 
@@ -3886,7 +3930,8 @@ class Wing_Performance_Artist (Abstract_Artist_Planform):
 
         rows.append (self._table_row (VLM_KPI.GLIDE_MAX.value, glide_max, reference_value=ref_glide_max))
         rows.append (self._table_row (VLM_KPI.CD_MIN.value, cd_min, reference_value=ref_cd_min))
-        rows.append (self._table_row (VLM_KPI.CD_0.value, cd_0, reference_value=ref_cd_0))
+        if polar.is_T1:
+            rows.append (self._table_row (VLM_KPI.CD_0.value, cd_0, reference_value=ref_cd_0))
         rows.append (self._table_row (VLM_KPI.CL_MAX.value, cl_max, reference_value=ref_cl_max))
 
         table = '<table cellspacing="4" cellpadding="0">' + "".join(rows) + "</table>"

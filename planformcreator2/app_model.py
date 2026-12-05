@@ -68,6 +68,7 @@ class App_Model (QObject):
     sig_new_wing                = pyqtSignal()          # new wing loaded
 
     sig_planform_changed        = pyqtSignal()          # planform geometry changed
+    sig_wing_meta_changed       = pyqtSignal()          # wing name or description changed
     sig_wingSection_selected    = pyqtSignal()          # current wing section selected
     sig_wingSection_changed     = pyqtSignal()          # current wing section changed
     sig_airfoil_changed         = pyqtSignal()          # airfoil in wing section changed
@@ -573,6 +574,8 @@ class App_Model (QObject):
         # remove airfoil strak dir etc...
         if all:
             self.wing.remove_tmp ()
+        else: 
+            self.wing.remove_tmp (only_if_empty=True)
 
         # remove airfoils dir if new file or empty
         self.wing.remove_airfoils_dir_not_needed ()
@@ -618,6 +621,11 @@ class App_Model (QObject):
 
         # also paneling has to be updated
         self.notify_paneling_changed ()
+
+
+    def notify_wing_meta_changed (self):
+        """Notify consumers that non-geometric wing metadata changed."""
+        self.sig_wing_meta_changed.emit ()
 
 
     def notify_wingSection_changed (self):

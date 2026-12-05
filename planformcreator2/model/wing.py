@@ -933,12 +933,18 @@ class Wing:
                     pass  # directory not empty or other error
 
 
-    def remove_tmp (self): 
+    def remove_tmp (self, only_if_empty=False): 
         """ remove temporary files made during session"""
 
         # remove tmp dir of strak airfoils 
         if os.path.isdir(self.tmp_dir):
-            shutil.rmtree(self.tmp_dir, ignore_errors=True)
+            if only_if_empty:
+                try:
+                    os.rmdir(self.tmp_dir)  # only removes if empty
+                except OSError:
+                    pass  # directory not empty or other error
+            else:
+                shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
         # remove persisted example airfoil its polar dir 
         for section in self.planform.wingSections:
