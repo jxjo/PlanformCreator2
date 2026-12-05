@@ -31,7 +31,7 @@ from time                           import perf_counter
 from .VLM                           import calc_Qjj
 from airfoileditor.base.math_util   import extremum
 from airfoileditor.model.polar_set  import (Polar_Set, polarType, Polar, Polar_Definition,
-                                            Polar_Interpolated, re_scale_round_to, re_grid_values, var,
+                                            Polar_Interpolated, RE_GRID_T2, re_scale_round_to, re_grid_values, var,
                                             re_from_v, re_sqrt_from_load, load_from_re_sqrt, v_from_re,
                                             q_dyn_from_load, vtas_from_q_dyn)
 from airfoileditor.model.airfoil    import GEO_BASIC
@@ -135,6 +135,7 @@ class Point_3D (NamedTuple):
 
 
 
+RE_MIN        = min (RE_GRID_T2)                        # low-Re warning threshold for T1 and T2
 RE_TOLERANCE  = 0.02                                    # reuse band during interactive chord changes
 
 INVISCID_LIFT_SLOPE = 0.1097                            # The inviscid slope is 2*pi per radian, or 0.1097 per degree.
@@ -1226,11 +1227,9 @@ class VLM_Polar:
         stripe_polars, if given, is reused instead of rebuilt - see cd_at_stripes."""
         if stripe_polars is None:
             stripe_polars = self._build_airfoil_polar_stripes (is_vlm=False)
-        xtr_top    = np.array ([polar.xtr_at_cl (cl)[0] for polar, cl in zip (stripe_polars, stripes_cl)],
-                         dtype=float)  
-        xtr_bottom = np.array ([polar.xtr_at_cl (cl)[1] for polar, cl in zip (stripe_polars, stripes_cl)],
-                         dtype=float)  
-        return xtr_top, xtr_bottom
+        xtr = np.array ([polar.xtr_at_cl (cl) for polar, cl in zip (stripe_polars, stripes_cl)],
+                        dtype=float).reshape (-1, 2)        # (n, 2) - None -> nan
+        return xtr[:, 0], xtr[:, 1]
 
 
     def kpi_in (self, kpi : VLM_KPI, xyvars : tuple [VLM_Var, VLM_Var]) -> tuple[VLM_Var | None, float | None, float | None, float | None]:
@@ -1267,7 +1266,7 @@ class VLM_Polar:
             cd      = self._of_var (kpi_var)
             alpha_val, kpi_val = extremum (alpha, cd, mode="min")
 
-        elif kpi == VLM_KPI.CD_0:
+        elif kpi == VLM_KPI.CD_0 and self.is_T1:
             kpi_var = VLM_Var.WING_CD
             cd      = self._of_var (kpi_var)
             cl      = self._of_var (VLM_Var.WING_CL)
@@ -1287,7 +1286,7 @@ class VLM_Polar:
                     kpi_val = radius
 
         if kpi_val is None:
-            logger.warning (f"KPI {kpi} could not be determined for {self}")
+            logger.debug (f"KPI {kpi} could not be determined for {self}")
             return None, None, None, None
 
         # get x,y values of extremum in the context of the requested xyvars
@@ -1308,38 +1307,48 @@ class VLM_Polar:
         """ returns true if the polar belongs to a reference wing """
         return self.vlm_wing.is_reference_wing
 
-    @property
-    def is_main_polar (self) -> bool:
-        """ returns true if the polar belongs to the main wing """
-        return not self.is_reference_polar
     
     # ---- private ----
 
 
     @staticmethod
-    def _bootstrap_cl_max (airfoil_polarSet: Polar_Set, root_polar_def: Polar_Definition,
-                           is_vlm: bool = False) -> float | None:
+    def _t1_grid_template (root_polar_def: Polar_Definition, is_vlm: bool = False) -> Polar_Definition:
+        """ T1 alpha-polar definition used for the T2 bootstrap and Re grid polars """
+
+        template = root_polar_def.as_copy ()
+        template.set_type (polarType.T1)
+        template.set_specVar (var.ALPHA)
+        template.set_valRange_step (T2_GRID_ALPHA_STEP)
+        if is_vlm:
+            # must be flagged is_VLM_polar / forced transition, otherwise Polar_Set._load_polars'
+            # normal/VLM filter silently skips loading it
+            template.set_xtript (Polar_Definition.XTRIP_VLM)
+            template.set_xtripb (Polar_Definition.XTRIP_VLM)
+            template.set_is_VLM_polar (True)
+        return template
+
+
+    @staticmethod
+    def _bootstrap_cl_max (airfoil_polarSet: Polar_Set, root_polar_def: Polar_Definition) -> float | None:
         """
-        Generate the polar at root_polar_def's own Re (T1) or Re*sqrt(cl) (T2) and return
-        its cl_max - used to size the T2 Re grid range of all wing sections (see
-        airfoileditor's Polar_Set.ensure_re_values, re_grid_values).
+        Estimate the root airfoil cl_max of a T2 root_polar_def - used to size the T2 Re
+        grid range of all wing sections (see airfoileditor's Polar_Set.ensure_re_values,
+        re_grid_values).
+
+        Uses a cheap normal-transition T1 polar at Re = Re*sqrt(cl), i.e. assuming cl=1,
+        instead of a real T2 polar (~10x more expensive with NeuralFoil). For cl_max > 1
+        the actual Re at stall is lower, so cl_max is slightly overestimated - this widens
+        the grid towards low Re, which is the safe side. The same polar is shared by the
+        VLM and normal section polars, as the estimate only sizes the grid.
 
         Returns None while the polar is still generating; raises if it failed to generate.
         """
 
-        bootstrap_def = root_polar_def
-        if is_vlm:
-            # must be flagged is_VLM_polar / forced transition, otherwise Polar_Set._load_polars'
-            # normal/VLM filter silently skips loading it (see VLM_Section_Polar._build_grid)
-            bootstrap_def = root_polar_def.as_copy ()
-            bootstrap_def.set_xtript (Polar_Definition.XTRIP_VLM)
-            bootstrap_def.set_xtripb (Polar_Definition.XTRIP_VLM)
-            bootstrap_def.set_is_VLM_polar (True)
-
+        bootstrap_def   = VLM_Polar._t1_grid_template (root_polar_def)
         bootstrap_polar = airfoil_polarSet.ensure_polar (bootstrap_def)
 
         airfoil_polarSet.load_or_generate_polars (
-            normal=not is_vlm, VLM=is_vlm, only_polars=[bootstrap_polar])
+            normal=True, VLM=False, only_polars=[bootstrap_polar])
 
         if not bootstrap_polar.isLoaded:
             return None
@@ -1407,7 +1416,7 @@ class VLM_Polar:
         return matching_polar
 
 
-    def _get_t2_cl_max (self, is_vlm: bool) -> float | None:
+    def _get_t2_cl_max (self) -> float | None:
         """ bootstrap and return cl_max for a T2 root polar def - None if not yet ready """
 
         sections = self.vlm_wing.sections
@@ -1425,13 +1434,13 @@ class VLM_Polar:
             return None
 
         try:
-            cl_max = self._bootstrap_cl_max (airfoil_polarSet, self._root_polar_def, is_vlm)
+            cl_max = self._bootstrap_cl_max (airfoil_polarSet, self._root_polar_def)
         except ValueError as exc:
             self._error_reason.append (str (exc))
             return None
 
         if cl_max is None:
-            logger.debug (f"{self} bootstrap T2 polar still generating")
+            logger.debug (f"{self} T2 bootstrap polar still generating")
 
         return cl_max
 
@@ -1448,7 +1457,7 @@ class VLM_Polar:
 
         cl_max = None
         if self.is_T2:
-            cl_max = self._get_t2_cl_max (is_vlm)
+            cl_max = self._get_t2_cl_max ()
             if cl_max is None:
                 return None                    # still generating or errored (see self._error_reason)
 
@@ -1883,14 +1892,7 @@ class VLM_Section_Polar:
         if len (re_values) < 2:
             re_values = re_values * 2                 # degenerate bracket - both ends identical
 
-        template = root_polar_def.as_copy ()
-        template.set_type (polarType.T1)              # bracket polars are always T1
-        template.set_specVar (var.ALPHA)
-        template.set_valRange_step (T2_GRID_ALPHA_STEP)
-        if self._is_vlm:
-            template.set_xtript (Polar_Definition.XTRIP_VLM)
-            template.set_xtripb (Polar_Definition.XTRIP_VLM)
-            template.set_is_VLM_polar (True)
+        template = VLM_Polar._t1_grid_template (root_polar_def, self._is_vlm)   # bracket polars are always T1
 
         self._grid_polars = airfoil_polarSet.ensure_re_values (template, re_values)
 
@@ -2124,9 +2126,14 @@ class VLM_OpPoint:
 
             # the normal-polar stripes at the converged cl are needed by both drag (cd,
             # xtr) and moment (cm) below - build once and share, instead of 3x redundant
-            # Polar_Interpolated construction (this used to dominate per-opPoint time)
-            stripe_polars = self.polar._build_airfoil_polar_stripes (
-                is_vlm=False, wing_cl=results[VLM_Var.WING_CL])
+            # Polar_Interpolated construction (this used to dominate per-opPoint time).
+            # T1: Re is fixed by geometry, so the stripes don't depend on wing CL and the
+            # polar's cached stripes can be reused for every opPoint.
+            if self.polar.is_T1:
+                stripe_polars = self.polar.airfoil_polar_stripes_normal
+            else:
+                stripe_polars = self.polar._build_airfoil_polar_stripes (
+                    is_vlm=False, wing_cl=results[VLM_Var.WING_CL])
 
             # add drag results to aero_results after viscous loop is finished
             drag_results = self._calc_drag (
