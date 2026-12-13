@@ -1566,6 +1566,9 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
                     critical_plotted = True                 # same stripes for all vars - plot once to avoid stacked alpha
                     self._plot_critical_stripes (opPoint, mask, "Critical range")
 
+                if var == VLM_Var.ALPHA:
+                    self._plot_section_twist (vlm_wing, xe, ye, pen.color())
+
 
     @staticmethod
     def _extend_to_root_and_tip (vlm_wing : VLM_Wing, x : np.ndarray, y : np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1714,6 +1717,23 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             self._plot_point (x[i], cl_max, color=color_max, textFill="black", size=0, 
                               text=f"{cl_max:.2f}", textColor=color_max, anchor=(0.5,1.1))
         return
+
+
+    def _plot_section_twist (self, vlm_wing : VLM_Wing, x : np.ndarray, alpha : np.ndarray, color):
+        """Plot the twist of each wing section above the alpha curve, with interpolated values in hint color."""
+
+        if not self.wingSections.is_twisted:
+            return
+
+        sections_x = vlm_wing.sections_y * 1000.0
+
+        for section, x_section in zip (vlm_wing.sections, sections_x):
+            if section.is_for_panels:
+                continue                                              # skip helper sections
+            alpha_section = float (np.interp (x_section, x, alpha))
+            twist_color   = color if section.defines_twist else self.COLOR_HINT
+            self._plot_point (x_section, alpha_section, color=twist_color, textFill="black", size=0,
+                              text=f"Twist {section.twist:.1f}°", textColor=twist_color, anchor=(0.5, 1.2))
 
 
     def _plot_t2_cl_floor (self):
@@ -2714,6 +2734,8 @@ class WingSections_Artist (Abstract_Artist_Planform):
 
         if not (self.show_twist and self.wingSections.is_twisted):
             return
+        if section.is_for_panels:
+            return                                                    # skip helper sections
         if self._mode == mode.WING_LEFT and section.is_root:
             return                                                    # skip left side root
 
