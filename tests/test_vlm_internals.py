@@ -50,6 +50,19 @@ class TestVLMStripePolarResolution (unittest.TestCase):
             section_polar.polar_at_wing_cl.assert_called_once_with (0.64)
 
 
+class TestVLMTwist (unittest.TestCase):
+
+    def test_t2_alpha_start_guess_accounts_for_stripe_twist (self):
+        polar = SimpleNamespace (
+            seed_alpha0_stripes=np.array ([-2.0, 0.0]),
+            vlm_wing=SimpleNamespace (stripes_twist=np.array ([0.0, -3.0])))
+
+        alpha_start = VLM_Polar._t2_alpha_start_guess (polar)
+        expected = 3.0 + Polar_Definition.VAL_RANGE_CL_T2[0] / 0.1097 - 0.3
+
+        self.assertAlmostEqual (alpha_start, expected)
+
+
 class TestVLMOpPointResponseLimits (unittest.TestCase):
 
     @staticmethod

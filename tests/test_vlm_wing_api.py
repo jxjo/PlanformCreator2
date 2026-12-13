@@ -4,6 +4,7 @@ Tests for VLM_Wing's public polar-construction API: polar_T1_at / polar_T2_at / 
 
 import unittest
 
+import numpy as np
 from airfoileditor.model.polar_set import (Polar_Definition, polarType,
                                             re_from_v, re_sqrt_from_load, v_from_re)
 from planformcreator2.model.VLM_wing import VLM_Polar
@@ -52,6 +53,20 @@ class TestVLMWingPolarApi (unittest.TestCase):
         saved = wing._save ()
 
         self.assertEqual (saved.get ("flight_speed"), 31.7)
+
+
+    def test_stripes_twist_interpolates_from_defining_wing_sections (self):
+        wing = self.vlm_wing._wing
+        sections = wing.planform.wingSections
+        sections[1].set_twist (4.0)
+        sections[-1].set_twist (-2.0)
+        wing.vlm_wing_reset ()
+        vlm_wing = wing.vlm_wing
+
+        expected = np.array ([sections.twist_at (y * 1000.0)
+                              for y in vlm_wing.stripes_y])
+        np.testing.assert_allclose (vlm_wing.stripes_twist, expected)
+        self.assertIs (vlm_wing.stripes_twist, vlm_wing.stripes_twist)
 
 
     def test_polar_T1_at_derives_re_from_vtas (self):

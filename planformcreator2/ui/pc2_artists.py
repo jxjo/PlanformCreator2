@@ -1476,16 +1476,17 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
 
         self._plot_opPoint (self.vlm_polar, self.opPoint, self.vars)
 
-        # plot total wing values
-        self._plot_wing_values (self.vlm_polar, self.vars, self.opPoint.aero_results)
+        if self.opPoint:
+            # plot total wing values
+            self._plot_wing_values (self.vlm_polar, self.vars, self.opPoint.aero_results)
 
-        # error message for error in VLM calculation 
-        if self.opPoint.has_vlm_error:
-            text = 'VLM error occurred (often because of distorted panels)'         
-            self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
+            # error message for error in VLM calculation 
+            if self.opPoint.has_vlm_error:
+                text = 'VLM error occurred (often because of distorted panels)'         
+                self._plot_text (text, color=COLOR_ERROR, itemPos=(0.5,0.5))
 
-            mask = self.opPoint.aero_results [VLM_Var.ERROR_MASK]
-            self._plot_critical_stripes (self.opPoint, mask, "VLM error")
+                mask = self.opPoint.aero_results [VLM_Var.ERROR_MASK]
+                self._plot_critical_stripes (self.opPoint, mask, "VLM error")
 
         # plot reference polar (if defined)
         if self.ref_vlm_polar is not None and self.ref_opPoint is not None:
@@ -2561,10 +2562,11 @@ class WingSections_Artist (Abstract_Artist_Planform):
     """
 
 
-    def __init__ (self, *args, wingSection_fn=None, 
+    def __init__ (self, *args, wingSection_fn=None, show_twist=False,
                   **kwargs):
 
         self._wingSection_fn = wingSection_fn           # current wingSection bound method
+        self._show_twist  = show_twist                  # show twist at wing section
 
         super().__init__ (*args, **kwargs)
 
@@ -2585,12 +2587,21 @@ class WingSections_Artist (Abstract_Artist_Planform):
             self._disconnect_scene_mouseClick ()
         super().set_show (aBool, refresh=refresh) 
 
+    @property
+    def show_twist (self) -> bool:
+        """ returns whether twist is shown at wing section """
+        return self._show_twist
+
+    def set_show_twist (self, aBool : bool, refresh=True):
+        """ set whether twist is shown at wing section """
+        self._show_twist = aBool
+        if refresh:
+            self.refresh()
+
 
     def _plot (self): 
 
         m     = self._mode 
-
-        # plot all sections
 
         section : WingSection
 
@@ -2627,27 +2638,7 @@ class WingSections_Artist (Abstract_Artist_Planform):
             if self._wingSection_fn:
                 p.sigClicked.connect (self._section_item_clicked)
 
-            # plot section name in different modes 
-
-            if m == mode.NORM_NORM:
-                point_xy = (x[1],y[1])                                          # point at te
-                anchor = (-0.2,0.8)
-            elif m == mode.REF_TO_NORM or m == mode.REF_TO_SPAN:
-                point_xy = (x[0],y[0])                                          # point at le
-                anchor = (0.5,1.2)                                              # always constant above 
-            elif m == mode.WING_RIGHT and section.is_root:                           
-                point_xy = (x[0],y[0])                                          # point at x = 0 
-                anchor = (1.0,1.2)                                              # shift left
-            elif m == mode.WING_LEFT and section.is_root:                           
-                point_xy = None                                                 # skip left side root 
-            else:
-                point_xy = (x[0],y[0])                                          # point at le
-                anchor = (-0.1,0.5) if section.is_tip else (0.5,1.2)              
-
-            if point_xy:
-                text_fill  = pg.mkBrush (0,0,0,100)                             # black, half transparent
-                self._plot_point (point_xy, color=color, size=0, text=section.name_short, 
-                                  textColor=color, textFill=text_fill, anchor=anchor)
+            self._plot_section_name (section, x, y, color)
 
             # highlight current section - add movable points for move by pos and move by chord 
 
@@ -2658,9 +2649,7 @@ class WingSections_Artist (Abstract_Artist_Planform):
                 if self.show_mouse_helper:
 
                     # mouse helper for position 
-
                     movable = not section.is_root_or_tip and not section.is_for_panels
-
                     pt = self.Movable_Section_Point (self._pi, self.planform, section, 
                                                 mode = m, t_fn = self.t_fn, tr_fn = self.tr_fn,
                                                 move_by_pos=True, movable=movable,
@@ -2668,20 +2657,19 @@ class WingSections_Artist (Abstract_Artist_Planform):
                     self._add (pt) 
 
                     # mouse helper for chord 
-                    
                     if m == mode.REF_TO_SPAN or m == mode.REF_TO_NORM:                  # move doesn't make sense  (yn==1)
                         movable = False
                     else:
                         movable = True and not section.is_root_or_tip \
                                   or (section.defines_cn and section.is_tip)            # define tip chord
                         movable = movable and not section.is_for_panels                 # never for paneling sections
-
                     pt = self.Movable_Section_Point (self._pi, self.planform, section, 
                                                 mode = m, t_fn = self.t_fn, tr_fn = self.tr_fn,
                                                 move_by_pos=False, movable=movable,
                                                 on_changed=self.sig_wingSection_changed.emit)
                     self._add (pt) 
 
+            self._plot_section_twist (section, x, y, color)
 
         if self.show_mouse_helper and not (m == mode.WING_LEFT or m == mode.WING_RIGHT):
             # make scene clickable to add wing section 
@@ -2695,6 +2683,51 @@ class WingSections_Artist (Abstract_Artist_Planform):
                 msg = msg + ", alt-click to toggle 'defines chord'"
             self.set_help_message (msg)
             
+
+    def _plot_section_name (self, section : WingSection, x, y, color):
+        """Plot a wing-section name at its mode-specific position."""
+
+        m = self._mode
+        if m == mode.NORM_NORM:
+            point_xy = (x[1], y[1])                                  # point at te
+            anchor = (-0.2, 0.8)
+        elif m == mode.REF_TO_NORM or m == mode.REF_TO_SPAN:
+            point_xy = (x[0], y[0])                                  # point at le
+            anchor = (0.5, 1.2)                                      # always constant above
+        elif m == mode.WING_RIGHT and section.is_root:
+            point_xy = (x[0], y[0])                                  # point at x = 0
+            anchor = (1.0, 1.2)                                      # shift left
+        elif m == mode.WING_LEFT and section.is_root:
+            point_xy = None                                           # skip left side root
+        else:
+            point_xy = (x[0], y[0])                                  # point at le
+            anchor = (-0.1, 0.5) if section.is_tip else (0.5, 1.2)
+
+        if point_xy:
+            text_fill = pg.mkBrush (0, 0, 0, 100)                     # black, half transparent
+            self._plot_point (point_xy, color=color, size=0, text=section.name_short,
+                              textColor=color, textFill=text_fill, anchor=anchor)
+
+
+    def _plot_section_twist (self, section : WingSection, x, y, color):
+        """Plot section twist below the trailing edge, with interpolated values in hint color."""
+
+        if not (self.show_twist and self.wingSections.is_twisted):
+            return
+        if self._mode == mode.WING_LEFT and section.is_root:
+            return                                                    # skip left side root
+
+        color = color if section.defines_twist else self.COLOR_HINT
+        point_xy  = (x[1], y[1])                                      # point at te - below section
+        anchor    = (0.5, -0.8)                                       # centered below
+        text_fill = pg.mkBrush (0, 0, 0, 100)                         # black, half transparent
+        html = f'<div align="center">Twist<br>{section.twist:.1f}°</div>'
+        p = self._plot_point (point_xy, color=color, size=0, html=html,
+                              textColor=color, textFill=text_fill, anchor=anchor)
+
+        # Qt only aligns html lines within a fixed text width
+        label = p.label()
+        label.setTextWidth (label.textItem.document().idealWidth())
 
 
     def _section_item_clicked (self, item : pg.PlotDataItem,  ev : MouseClickEvent):

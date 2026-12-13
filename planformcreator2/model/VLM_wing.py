@@ -277,6 +277,7 @@ class VLM_Wing:
         self._stripes_y     = None                  # y (middle) of stripes 
         self._stripes_width = None                  # width of stripes 
         self._stripes_chord = None                  # chord of stripes
+        self._stripes_twist = None                  # geometric twist of stripes in degrees
         self._stripes_area  = None                  # area of stripes
 
         # geometry data from real Wing used for VLM calculation in [m]
@@ -510,6 +511,17 @@ class VLM_Wing:
             self._stripes_chord = np.array ([sum (panel.l for panel in stripe)
                                              for stripe in self.panels_by_stripe])
         return self._stripes_chord
+
+
+    @property
+    def stripes_twist (self) -> np.ndarray:
+        """Geometric twist of the panel stripes in degrees, interpolated from wing sections."""
+        if self._stripes_twist is None:
+            wing_sections = self._wing.planform.wingSections
+            self._stripes_twist = np.array ([
+                wing_sections.twist_at (y * 1000.0) for y in self.stripes_y])
+        return self._stripes_twist
+
 
     @property
     def stripes_area (self) -> np.ndarray:
@@ -1656,9 +1668,8 @@ class VLM_Polar:
     def _t2_alpha_start_guess (self, margin: float = 0.3) -> float:
         """
         Rough first guess for generate_polar's alpha_start on a T2 polar - close to where
-        the wing's limiting (highest alpha0) stripe reaches the T2 cl_min floor, from the
-        airfoil's inviscid lift-curve slope and the stripes' zero-lift angle
-        (seed_alpha0_stripes). Deliberately approximate (ignores induced/downwash effects) -
+        the stripe with the highest effective zero-lift angle (alpha0 minus local twist)
+        reaches the T2 cl_min floor. Deliberately approximate (ignores induced/downwash effects) -
         verified within +/-0.05 deg of the real transition on a real wing across a range of
         wing loads, so a small margin is enough; only meant to skip generate_polar's wasted
         low-alpha, below-cl_min iterations, not to pin an exact alpha - lift masking
@@ -1666,9 +1677,10 @@ class VLM_Polar:
         """
 
         cl_floor        = Polar_Definition.VAL_RANGE_CL_T2[0]
-        alpha0_limiting = float (np.max (self.seed_alpha0_stripes))
+        alpha0_minus_twist_limiting = float (
+            np.max (self.seed_alpha0_stripes - self.vlm_wing.stripes_twist))
 
-        return alpha0_limiting + cl_floor / INVISCID_LIFT_SLOPE - margin
+        return alpha0_minus_twist_limiting + cl_floor / INVISCID_LIFT_SLOPE - margin
 
 
 
@@ -2031,6 +2043,12 @@ class VLM_OpPoint:
 
 
     @property
+    def stripes_alpha (self) -> np.ndarray:
+        """Geometric angle of attack per stripe in degrees, including local twist."""
+        return self.alpha + self.wing.stripes_twist
+
+
+    @property
     def name (self) -> str:
         vtas = f"{self.vtas:.1f}m/s" if self.vtas is not None else "?m/s"
         return f"{vtas}, {self.alpha:5.2f}°"
@@ -2275,7 +2293,7 @@ class VLM_OpPoint:
         results[VLM_Var.LIFT_SPAN]      = lift_coeff_span
         results[VLM_Var.ALPHA0_AIRFOIL] = alpha0                    # airfoil alpha0 used in this iteration
         results[VLM_Var.ALPHA_EFF]      = alpha_eff_VLM            
-        results[VLM_Var.ALPHA]          = np.full (ns, self.alpha)     
+        results[VLM_Var.ALPHA]          = self.stripes_alpha
 
         results[VLM_Var.WING_ALPHA]     = self.alpha
         results[VLM_Var.WING_CL]        = CL
@@ -2752,13 +2770,13 @@ class VLM_OpPoint:
 
     def _calc_downwash (self, alpha0_stripes : np.ndarray) -> np.ndarray:
         """ 
-        calculate initial downwash per panel as the sum of 
-            - geometric alpha 
+        calculate initial downwash per panel as the sum of
+            - geometric alpha including local wing twist
             - alpha0 of the airfoils to represent camber of an airfoil 
         """
 
         # normalized downwash (w/V) - same value for all panels of a stripe
-        wj_stripes = np.radians (self.alpha - np.asarray (alpha0_stripes))
+        wj_stripes = np.radians (self.stripes_alpha - np.asarray (alpha0_stripes))
 
         return np.repeat (wj_stripes, self.wing.nx_panels)
 

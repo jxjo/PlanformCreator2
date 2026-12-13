@@ -18,7 +18,7 @@ from PyQt6.QtGui            import QDesktopServices, QCursor
 from PyQt6.QtCore           import QUrl, QObject, QProcess, QMetaObject, QTimer
 
 from airfoileditor.base.widgets         import * 
-from airfoileditor.base.panels          import Edit_Panel, MessageBox, Disabled_Overlay
+from airfoileditor.base.panels          import Edit_Panel, MessageBox, Disabled_Overlay, Tab_Panel
 from airfoileditor.model.airfoil        import Airfoil, GEO_BASIC, Airfoil_Bezier, Airfoil_BSpline
 
 from ..model.wing           import Wing
@@ -32,6 +32,69 @@ from ..resources            import _is_frozen
 
 logger = logging.getLogger(__name__)
 # logger.setLevel(logging.WARNING)
+
+
+# ---------------------------------------------------------------------------
+
+
+class Tab_Panel_Mini (Tab_Panel):
+    """Compact, flat tab panel for data groups within an edit panel."""
+
+    _TAB_HEIGHT = 24
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        font = self.font()
+        font.setPointSize(size.NORMAL.value[0])
+        font.setWeight(size.NORMAL.value[1])
+        self.setFont(font)
+
+        tab_bar = self.tabBar()
+        tab_bar.setExpanding(False)
+        tab_bar.setDrawBase(False)
+        tab_bar.setFixedHeight(self._TAB_HEIGHT)
+
+        if Widget.light_mode:
+            text_color = "#505050"
+            selected_color = "#1768B9"
+            divider_color = "#D0D0D0"
+            hover_color = "#E8F1FA"
+        else:
+            text_color = "#B8B8B8"
+            selected_color = "#4AA3F0"
+            divider_color = "#505050"
+            hover_color = "#3A4650"
+
+        self.setStyleSheet(f"""
+            QTabWidget::pane {{
+                border: none;
+                padding: 0;
+            }}
+            QTabBar {{
+                border-bottom: 1px solid {divider_color};
+            }}
+            QTabBar::tab {{
+                background: transparent;
+                color: {text_color};
+                border: none;
+                border-bottom: 2px solid transparent;
+                min-width: 7ex;
+                min-height: {self._TAB_HEIGHT - 2}px;
+                max-height: {self._TAB_HEIGHT - 2}px;
+                padding: 0 12px;
+            }}
+            QTabBar::tab:hover {{
+                color: {selected_color};
+                background: {hover_color};
+            }}
+            QTabBar::tab:selected {{
+                color: {selected_color};
+                font-weight: 600;
+                border-bottom-color: {selected_color};
+            }}
+        """)
+
 
 
 # ---------------------------------------------------------------------------
@@ -563,11 +626,12 @@ class Panel_WingSection (Panel_Planform_Abstract):
     """ Main geometry data of wing"""
 
     name = 'Wing Section'
-    _width  = (680, None)
+    _width  = (650, None)
 
     def __init__(self, *args, **kwargs):
 
         self._airfoil_issues = None
+        self._data_tabs: Tab_Panel_Mini | None = None
 
         super().__init__(*args, **kwargs)
 
@@ -592,8 +656,6 @@ class Panel_WingSection (Panel_Planform_Abstract):
 
     @override
     def refresh (self, **kwargs):
-
-        self._airfoil_issues = None         # reset airfoil issues cache 
 
         super().refresh(**kwargs)
 
@@ -674,17 +736,35 @@ class Panel_WingSection (Panel_Planform_Abstract):
         return len(self.airfoil_issues) == 0
 
 
+    @override
+    def refresh_panel (self, disable : bool, reinit_layout=False):
+        """ refresh all panel widgets including the pages of the data tabs """
+
+        self._airfoil_issues = None         # reset airfoil issues cache
+
+        super().refresh_panel (disable, reinit_layout=reinit_layout)
+
+        # tab pages are not found in layout - refresh panel directly as
+        #   Edit_Panel.refresh would rebuild layout of the hidden tab page
+        if self._data_tabs is not None:
+            for index in range(self._data_tabs.count()):
+                page = self._data_tabs.widget(index)
+                if isinstance (page, Panel_WingSection):
+                    page.refresh_panel (page._isDisabled, reinit_layout=reinit_layout)
+
+
     def _init_layout (self): 
 
-        l = QGridLayout()
+        p_section = QWidget()
+        l_section = QGridLayout(p_section)
         r,c = 0, 0 
 
-        # 1. column - section settings and airfoil 
+        # 1. column - section geometry
 
-        Label  (l,r,c, get=self._section_info, colSpan=5, 
+        Label  (l_section,r,c, get=self._section_info, colSpan=5,
                 style=lambda: style.HINT if self.wingSection.is_for_panels else style.COMMENT,
                 hide = lambda: self.planform.chord_defined_by_sections) 
-        CheckBox (l,r,c, text="Section fixes its chord here", colSpan=6,               # toggle trapezoid or not 
+        CheckBox (l_section,r,c, text="Section fixes its chord here", colSpan=6,               # toggle trapezoid or not
                 obj=lambda: self.wingSection, prop=WingSection.defines_cn,
                 disable=lambda: self.wingSection.is_root_or_tip,
                 hide=lambda:  not self.planform.chord_defined_by_sections,
@@ -692,110 +772,61 @@ class Panel_WingSection (Panel_Planform_Abstract):
                         "and will stay unchanged if span or chord distribution is modified")     
                
         r += 1
-        FieldF (l,r,c,   lab="Position", width=85, unit="mm", step=1, lim=lambda: (0, self.planform.span), dec=1,
+        FieldF (l_section,r,c,   lab="Position", width=85, unit="mm", step=1, lim=lambda: (0, self.planform.span), dec=1,
                 obj=lambda: self.wingSection, prop=WingSection.x, 
                 disable=lambda: not self.wingSection.is_set_xn_allowed,
                 style=self._style_for_xn_fixed,
                 toolTip=lambda: "Fixed span position - was set by you and stays unchanged\n"
                                 "if span or chord distribution is modified"
                                 if self.wingSection.is_xn_fix and not self.wingSection.is_root_or_tip else None)
-        FieldF (l,r,c+3, lab="of span", width=65, unit="%", step=1, lim=(0, 100), dec=1,
+        FieldF (l_section,r,c+3, lab="of span", width=65, unit="%", step=1, lim=(0, 100), dec=1,
                 obj=lambda:self.wingSection, prop=WingSection.xn, 
                 disable=lambda: not self.wingSection.is_set_xn_allowed)
         r += 1
-        FieldF (l,r,c,   lab="Chord", width=85, unit="mm", step=1, lim=lambda:(1, self.planform.chord_root), dec=1,
+        FieldF (l_section,r,c,   lab="Chord", width=85, unit="mm", step=1, lim=lambda:(1, self.planform.chord_root), dec=1,
                 obj=lambda: self.wingSection, prop=WingSection.c, 
                 disable=lambda: not self.wingSection.is_set_cn_allowed,
                 style=self._style_for_cn_fixed,
                 toolTip=lambda: "Fixed chord - was set by you and stays unchanged\n"
                                 "if span or chord distribution is modified"
                                 if self.wingSection.is_cn_fix and not self.wingSection.is_root else None)
-        FieldF (l,r,c+3, lab="of root", width=65, unit="%", step=1, lim=(1, 100), dec=1,
+        FieldF (l_section,r,c+3, lab="of root", width=65, unit="%", step=1, lim=(1, 100), dec=1,
                 obj=lambda: self.wingSection, prop=WingSection.cn, 
                 disable=lambda: not self.wingSection.is_set_cn_allowed)
 
         r += 1
+        l_section.setRowStretch(r, 1)
 
-        # seperate mini panel for airfoil 
+        l_section.setContentsMargins(QMargins(0, 0, 0, 0))
+        l_section.setSpacing(2)                                 # same spacing as Edit_Panel default
+        l_section.setVerticalSpacing(4)
+        l_section.setColumnMinimumWidth (0,70)
+        l_section.setColumnMinimumWidth (2,5)
+        l_section.setColumnMinimumWidth (3,45)
 
-        p_foil = QWidget()
-        l_foil = QGridLayout (p_foil)
-        Field      (l_foil,0,0,   lab="Airfoil",                       # no other files in dir 
-                    get=lambda: self.airfoil_fileName,                 
-                    hide=lambda: len(self._airfoil_fileNames_sameDir()) >= 2 and self.airfoil is not None,
-                    toolTip=lambda: self.wingSection.airfoil.info_as_html)
-        ComboBox   (l_foil,0,0,   lab="Airfoil",                       # selection of airfoil from same dir as current airfoil
-                    get=lambda: self.airfoil_fileName,                  
-                    set=self._set_airfoil_by_file,
-                    options=self._airfoil_fileNames_sameDir,
-                    signal=False,                                      # do not signal (would be double refresh)
-                    hide=lambda: len(self._airfoil_fileNames_sameDir()) < 2 or self.airfoil is None,
-                    toolTip=lambda: self.wingSection.airfoil.info_as_html)
+        # 2. column - airfoil, flap and twist data
+        data_tabs = Tab_Panel_Mini()
+        data_tabs.add_tab(Panel_WingSection_Airfoil(self._app, self._getter), "Airfoil")
+        data_tabs.add_tab(Panel_WingSection_Flap   (self._app, self._getter), "Flap")
+        data_tabs.add_tab(Panel_WingSection_Twist  (self._app, self._getter), "Twist")
+        data_tabs.setCurrentIndex(0)
+        self._data_tabs = data_tabs
 
-        ToolButton (l_foil,0,2, icon=Icon.OPEN, set=self._open_airfoil, 
-                        toolTip="Select an airfoil for this wing section")
-        ToolButton (l_foil,0,3, icon=Icon.DELETE, set=self._remove_airfoil,
-                    toolTip="Remove airfoil - airfoil at section will be blended", 
-                    disable=lambda: self.wingSection.airfoil.isBlendAirfoil or self.wingSection.is_root_or_tip)
-        ToolButton (l_foil,0,4, icon=Icon.AE,   set=self._edit_airfoil,   
-                    toolTip="Edit airfoil with the AirfoilEditor", 
-                    disable=lambda: self.wingSection.airfoil.isBlendAirfoil)
+        p_tabs = QWidget()
+        l_tabs = QVBoxLayout(p_tabs)
+        l_tabs.setContentsMargins(QMargins(0, 0, 0, 0))
+        l_tabs.addWidget(data_tabs, alignment=ALIGN_TOP)
 
-        Label      (l_foil,0,6, icon=Icon.WARNING, width=20,
-                    hide=lambda: self.airfoil_is_good_quality)
-        Label      (l_foil,0,7, get=lambda: self.airfoil_issues[0] if self.airfoil_issues else "", 
-                    style=style.COMMENT)
+        l = QGridLayout()
+        l.setContentsMargins(QMargins(0, 0, 0, 0))
+        l.setColumnMinimumWidth (1,40)
+        l.addWidget(p_section, 0, 0, ALIGN_TOP)
+        l.addWidget(p_tabs, 0, 2, ALIGN_TOP)
+        l.setColumnStretch(0, 1)
+        # l.setColumnStretch(1, 0)
+        l.setColumnStretch(2, 2)
 
-        ToolButton (l_foil,0,8, width=50,
-                    text = lambda: f"{len(self.airfoil_issues)-1} More",
-                    set = self._show_airfoil_issues_popup,
-                    hide=lambda: self.airfoil_is_good_quality or len(self.airfoil_issues) == 1,
-                    always_enabled=True,
-                    toolTip=lambda: '\n'.join(self.airfoil_issues))
-
-        l_foil.setContentsMargins (QMargins(0, 0, 0, 0)) 
-        l_foil.setSpacing (2)
-        l_foil.setColumnMinimumWidth (0,70)
-        l_foil.setColumnMinimumWidth (1,205)
-        l_foil.setColumnMinimumWidth (5,15)
-        l_foil.setColumnStretch (7,1)
-        l_foil.setColumnStretch (9,2)
-        l.addWidget (p_foil, r, c, 1, 12)
-
-        l.setColumnMinimumWidth (0,70)
-        l.setColumnMinimumWidth (2,5)
-        l.setColumnMinimumWidth (3,45)
-        l.setColumnMinimumWidth (5,40)
-
-        r += 1
-        l.setRowStretch (r,2)
-
-        # 2. column - flap and hingle line settings 
-
-        c = 6
-        r = 0
-        Label  (l,r,c, get="Flaps hinge line is defined by reference line", colSpan=5, style=style.COMMENT,
-                hide=lambda: not self.flaps.hinge_equal_ref_line )
-        CheckBox (l,r,c, text="Section defines flaps hinge line", colSpan=5,  
-                obj=lambda: self.wingSection, prop=WingSection.defines_hinge,
-                hide=lambda: self.flaps.hinge_equal_ref_line)     
-        r += 1
-        FieldF (l,r,c,   lab="Flap depth", width=80, unit="mm", step=1, lim=lambda: (0, self.planform.chord_root), dec=1,
-                obj=lambda: self.wingSection, prop=WingSection.flap_c, specialText='Auto',
-                disable=lambda: not self.wingSection.defines_hinge or self.wingSection.hinge_equal_ref_line)
-        FieldF (l,r,c+3, lab="of chord", width=65, unit="%", step=1, lim=(-1, 100), dec=1,
-                obj=lambda: self.wingSection, prop=WingSection.flap_cn, specialText='-',
-                disable=lambda: not self.wingSection.defines_hinge or self.wingSection.hinge_equal_ref_line)
-
-        r += 1
-        FieldI (l,r,c,   lab="Flap Group", width=50, step=1, lim=(0, 20),  colSpan=2, specialText="-",
-                obj=lambda: self.wingSection, prop=WingSection.flap_group)
-
-        l.setColumnMinimumWidth (c  ,70)
-        l.setColumnMinimumWidth (c+2,10)
-        l.setColumnMinimumWidth (c+3,50)
-        l.setColumnStretch (c+5,2)
-        return l 
+        return l
 
 
     def _show_airfoil_issues_popup (self):
@@ -992,6 +1023,151 @@ class Panel_WingSection (Panel_Planform_Abstract):
 
 
 
+class Panel_WingSection_Airfoil (Panel_WingSection):
+    """ Airfoil data of current wing section - tab page of Panel_WingSection """
+
+    _width  = None
+    _main_margins  = (0, 0, 0, 0)
+    _panel_margins = (0, 4, 0, 0)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, has_head=False, **kwargs)
+
+
+    def _init_layout (self):
+
+        l = QGridLayout()
+        r = 0
+        CheckBox   (l,r,0, text="Section defines airfoil", colSpan=6,
+                    get = lambda: self.wingSection.defines_airfoil,
+                    set = self._set_defines_airfoil,
+                    disable=lambda: self.wingSection.is_root_or_tip)
+        r += 1
+        Field      (l,r,0,  width=180,                     # no other files in dir
+                    get=lambda: self.airfoil_fileName,
+                    hide=lambda: len(self._airfoil_fileNames_sameDir()) >= 2 or not self.wingSection.defines_airfoil,
+                    toolTip=lambda: self.wingSection.airfoil.info_as_html)
+        ComboBox   (l,r,0,  width=180,                     # selection from same dir as current airfoil
+                    get=lambda: self.airfoil_fileName,
+                    set=self._set_airfoil_by_file,
+                    options=self._airfoil_fileNames_sameDir,
+                    signal=False,                                       # do not signal (would be double refresh)
+                    hide=lambda: len(self._airfoil_fileNames_sameDir()) < 2 or not self.wingSection.defines_airfoil,
+                    toolTip=lambda: self.wingSection.airfoil.info_as_html)
+        ToolButton (l,r,2, icon=Icon.OPEN, set=self._open_airfoil,
+                    hide=lambda: not self.wingSection.defines_airfoil,
+                    toolTip="Select an airfoil for this wing section")
+        ToolButton (l,r,3, icon=Icon.DELETE, set=self._remove_airfoil,
+                    toolTip="Remove airfoil - airfoil at section will be blended",
+                    hide=lambda: not self.wingSection.defines_airfoil,
+                    disable=lambda: self.wingSection.airfoil.isBlendAirfoil or self.wingSection.is_root_or_tip)
+        ToolButton (l,r,4, icon=Icon.AE, set=self._edit_airfoil,
+                    toolTip="Edit airfoil with the AirfoilEditor",
+                    hide=lambda: not self.wingSection.defines_airfoil,
+                    disable=lambda: self.wingSection.airfoil.isBlendAirfoil)
+        r += 1
+        Label      (l,r,0, icon=Icon.WARNING, width=20,
+                    hide=lambda: self.airfoil_is_good_quality)
+        Label      (l,r,1, get=lambda: self.airfoil_issues[0] if self.airfoil_issues else "",
+                    colSpan=4, style=style.COMMENT)
+        ToolButton (l,r,5, width=50,
+                    text=lambda: f"{len(self.airfoil_issues)-1} More",
+                    set=self._show_airfoil_issues_popup,
+                    hide=lambda: self.airfoil_is_good_quality or len(self.airfoil_issues) == 1,
+                    always_enabled=True,
+                    toolTip=lambda: '\n'.join(self.airfoil_issues))
+
+        l.setColumnStretch(5,1)
+        r += 1
+        l.setRowStretch(r,1)
+        return l
+
+
+    def _set_defines_airfoil (self, value: bool):
+        if self.wingSection.is_root_or_tip:
+            return
+        if value:
+            self._open_airfoil()
+        else:
+            self._remove_airfoil()
+
+
+
+
+class Panel_WingSection_Flap (Panel_WingSection):
+    """ Flap data of current wing section - tab page of Panel_WingSection """
+
+    _width  = None
+    _main_margins  = (0, 0, 0, 0)
+    _panel_margins = (0, 4, 0, 0)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, has_head=False, **kwargs)
+
+
+    def _init_layout (self):
+
+        l = QGridLayout()
+        r = 0
+
+        Label  (l,r,0, get="Flaps hinge line is defined by reference line", colSpan=6, style=style.COMMENT,
+                hide=lambda: not self.flaps.hinge_equal_ref_line )
+        CheckBox (l,r,0, text="Section defines flaps hinge line", colSpan=6,
+                obj=lambda: self.wingSection, prop=WingSection.defines_hinge,
+                hide=lambda: self.flaps.hinge_equal_ref_line)
+        r += 1
+        FieldF (l,r,0, lab="Flap depth", width=80, unit="mm", step=1,
+                lim=lambda: (0, self.planform.chord_root), dec=1,
+                obj=lambda: self.wingSection, prop=WingSection.flap_c, specialText='Auto',
+                disable=lambda: not self.wingSection.defines_hinge or self.wingSection.hinge_equal_ref_line)
+        FieldF (l,r,3, lab="of chord", width=65, unit="%", step=1, lim=(-1, 100), dec=1,
+                obj=lambda: self.wingSection, prop=WingSection.flap_cn, specialText='-',
+                disable=lambda: not self.wingSection.defines_hinge or self.wingSection.hinge_equal_ref_line)
+        r += 1
+        FieldI (l,r,0, lab="Flap Group", width=50, step=1, lim=(0, 20), colSpan=2, specialText="-",
+                obj=lambda: self.wingSection, prop=WingSection.flap_group)
+
+        l.setColumnMinimumWidth(0,70)
+        l.setColumnMinimumWidth(2,10)
+        l.setColumnMinimumWidth(3,50)
+        l.setColumnStretch(5,1)
+        l.setRowStretch(r + 1,1)
+        return l
+
+
+
+class Panel_WingSection_Twist (Panel_WingSection):
+    """ Twist data of current wing section - tab page of Panel_WingSection """
+
+    _width  = None
+    _main_margins  = (0, 0, 0, 0)
+    _panel_margins = (0, 4, 0, 0)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, has_head=False, **kwargs)
+
+
+    def _init_layout (self):
+
+        l = QGridLayout()
+        CheckBox (l,0,0, text="Section defines twist", colSpan=6,
+                  obj=lambda: self.wingSection, prop=WingSection.defines_twist,
+                  disable=lambda: self.wingSection.is_root_or_tip,
+                  toolTip="If unchecked, twist is interpolated between sections defining twist.\n"
+                          "Root and tip always define twist.")
+        FieldF (l,1,0, lab="Twist", width=65, unit="°", step=0.1, dec=1,
+                lim=(-WingSection.MAX_TWIST, WingSection.MAX_TWIST),
+                obj=lambda: self.wingSection, prop=WingSection.twist,
+                disable=lambda: self.wingSection.is_root or not self.wingSection.defines_twist,
+                toolTip="Twist relative to the root section, which is fixed at 0°.")
+
+        l.setColumnMinimumWidth(0,70)
+        l.setColumnStretch(5,1)
+        l.setRowStretch(2,1)
+        return l
+
+
+
 class Panel_WingSection_Small (Panel_WingSection):
     """ Main geometry data of wing"""
 
@@ -1016,7 +1192,7 @@ class Panel_WingSection_Small (Panel_WingSection):
                       disable=lambda: self.wingSection.is_root_or_tip,
                       toolTip='Delete selected wing section')
 
-        # 1. column - section settings and airfoil 
+        # 1. column - section settings 
 
         r = 0 
         c += 4

@@ -173,6 +173,7 @@ class TestVLMOpPointExport(unittest.TestCase):
             stripes_y=np.array([0.25]),
             stripes_width=np.array([0.5]),
             stripes_chord=np.array([0.8]),
+            stripes_twist=np.zeros(1),
         )
         op_point = object.__new__(VLM_OpPoint)
         op_point.polar = SimpleNamespace(is_T1=True, q_dyn=10.0, vlm_wing=wing)
@@ -188,6 +189,7 @@ class TestVLMOpPointExport(unittest.TestCase):
         )
 
         self.assertAlmostEqual(results[VLM_Var.WING_CL], 0.5)
+        np.testing.assert_allclose(results[VLM_Var.ALPHA], [3.0])
         self.assertNotIn(VLM_Var.WING_LIFT, results)
 
 

@@ -34,6 +34,28 @@ class TestVLMOpPointApi (unittest.TestCase):
         self.assertEqual (op.vtas, polar.vtas)
 
 
+    def test_stripes_alpha_adds_local_twist_to_wing_alpha (self):
+        op = object.__new__ (VLM_OpPoint)
+        op.alpha = 3.0
+        op.polar = Mock ()
+        op.polar.vlm_wing.stripes_twist = np.array ([0.0, -1.5, 2.0])
+
+        np.testing.assert_allclose (op.stripes_alpha, [3.0, 1.5, 5.0])
+
+
+    def test_downwash_uses_twisted_stripe_alpha (self):
+        op = object.__new__ (VLM_OpPoint)
+        op.alpha = 3.0
+        op.polar = Mock ()
+        op.polar.vlm_wing.stripes_twist = np.array ([0.0, -1.5, 2.0])
+        op.polar.vlm_wing.nx_panels = 2
+
+        downwash = op._calc_downwash (np.array ([1.0, 1.0, 1.0]))
+
+        np.testing.assert_allclose (
+            downwash, np.repeat (np.radians ([2.0, 0.5, 4.0]), 2))
+
+
     def test_T2_has_no_q_dyn_before_cl_has_converged (self):
         op = self._t2_op_point (wing_cl=None)
 

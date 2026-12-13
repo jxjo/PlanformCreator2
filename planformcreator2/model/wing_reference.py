@@ -333,7 +333,7 @@ class Reference_Wing_Elliptical (Reference_Wing):
     def _sectionsDict_of(self, parent_wing: Wing) -> list[dict]:
         """Relevant real-airfoil sections of the parent wing."""
         parent_sections = parent_wing.planform.wingSections.without_for_panels
-        return [section._as_dict() for section in parent_sections if section.has_real_airfoil]
+        return [section._as_dict() for section in parent_sections if section.defines_airfoil]
 
 
     @override

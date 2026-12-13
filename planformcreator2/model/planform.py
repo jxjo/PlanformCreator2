@@ -12,7 +12,7 @@ import numpy.typing as npt
 import bisect
 import shutil
 from pathlib    import Path
-from math       import isclose
+from math       import isclose, isfinite
 from time       import perf_counter
 from typing     import TYPE_CHECKING, override
 
@@ -1064,12 +1064,16 @@ class N_Distrib_Elliptical (N_Distrib_Abstract):
 
 class WingSection : 
     """ 
-    WingSection in planform
+    Wing section in planform
 
-    A wingSection has (normally) either 
+    A section has (normally) either 
         - a fixed position xn (like root or tip section) 
         - a fixed chord cn    
+
+    A section may have an explicit twist.
     """
+
+    MAX_TWIST = 10.0
 
     def __init__(self, planform : 'Planform', dataDict: dict = None):
         super().__init__()
@@ -1101,6 +1105,11 @@ class WingSection :
         if self._cn is not None: 
             self._cn = clip (self._cn, 0.0, 1.0)
             self._cn = round (self._cn, 10)
+
+        self._twist: float | None = 0.0 if self.is_root_or_tip else None
+        if not self.is_root:
+            twist = fromDict (dataDict, "twist", None)
+            self.set_twist (float (twist) if twist is not None else None)
 
         # sanity root and tip  
 
@@ -1159,10 +1168,12 @@ class WingSection :
         toDict (d, "defines_cn",    self._defines_cn if self._defines_cn else None)
         toDict (d, "hinge_cn",      self._hinge_cn)
         toDict (d, "flap_group",    self.flap_group)
+        if self.defines_twist and not self.is_root:
+            toDict (d, "twist", self._twist)
         if self.is_for_panels:
             toDict (d, "is_for_panels", self.is_for_panels)
 
-        if self.has_real_airfoil:
+        if self.defines_airfoil:
             airfoil_path = Path(self.airfoil.pathFileName_abs)
             if not self.airfoil.isExample and airfoil_path.is_file():
                 # replace with airfoils_dir variable if airfoil is in airfoils dir of wing
@@ -1251,8 +1262,8 @@ class WingSection :
             raise TypeError (f"{self} set_airfoil - invalid airfoil type {type(airfoil)}")
 
     @property
-    def has_real_airfoil (self) -> bool:
-        """ return True if the wing section has a real (non-strak) airfoil """
+    def defines_airfoil (self) -> bool:
+        """ return True if the wing section defines its airfoil """
         return self.airfoil is not None and not self.airfoil.isBlendAirfoil
 
 
@@ -1427,6 +1438,52 @@ class WingSection :
     def set_c (self, aVal: float):
         """ set new chord - will switch self defined 'by chord' """
         self.set_cn (aVal / self._planform.chord_root)
+
+
+    @property
+    def twist (self) -> float:
+        """ 
+        Return defined or spanwise interpolated twist in degrees.
+
+        Section twist is measured in degrees relative to the root.
+        Root and tip always define twist, with the root fixed at zero.
+        Other sections interpolate between defining sections unless they store
+        an explicit twist, including zero.
+        """
+        if self.is_root:
+            return 0.0
+        if self._twist is not None:
+            return self._twist
+
+        return round(self._planform.wingSections.twist_at (self.x), 1)
+
+
+    def set_twist (self, aVal: float | None) -> None:
+        """ Set twist to one decimal within +/- MAX_TWIST; None interpolates. """
+        if self.is_root:
+            return
+        if aVal is None:
+            if not self.is_tip:
+                self._twist = None
+            return
+        if not isfinite (aVal):
+            raise ValueError ("Wing section twist must be finite")
+
+        self._twist = round (clip (aVal, -self.MAX_TWIST, self.MAX_TWIST), 1)
+
+
+    @property
+    def defines_twist (self) -> bool:
+        """ True if this section defines twist, including an explicit zero. """
+        return self._twist is not None
+
+
+    def set_defines_twist (self, aBool: bool) -> None:
+        """ Fix the current twist or interpolate; root and tip stay defining. """
+        if self.is_root_or_tip:
+            return
+        self.set_twist (self.twist if aBool else None)
+
 
     @property
     def is_cn_fix (self) -> bool:
@@ -1729,7 +1786,24 @@ class WingSections (list [WingSection]):
     def workingDir (self) -> str:
         """ current working directory""" 
         return self._planform.workingDir 
-   
+  
+
+    @property
+    def is_twisted (self) -> bool:
+        """True if any defining wing section has nonzero twist."""
+        return any (section.twist != 0.0 for section in self if section.defines_twist)
+
+
+    def twist_at (self, x: float) -> float:
+        """Interpolate defined section twist at span position x in mm."""
+        if not isfinite (x):
+            raise ValueError ("Twist position must be finite")
+
+        sections = [section for section in self if section.defines_twist]
+        twist = float (np.interp (x, [section.x for section in sections],
+                                 [section.twist for section in sections]))
+        return round (twist, 3)
+
 
     def _as_list_of_dict (self) -> list[dict]:
         """ returns a data dict with the parameters of self"""
