@@ -606,6 +606,7 @@ class Item_VLM_Panels (Item_Abstract):
                                                  show_legend=True))
         self._add_artist (WingSections_Artist   (self, lambda: self.planform, 
                                                  wingSection_fn=lambda: self.cur_wingSection,
+                                                 show_twist=True,
                                                  show=True, show_legend=True, show_all_sections=True))  
         self._add_artist (Ref_WingSections_Artist (self, lambda: self.ref_planform, show=True,
                                                  show_all_sections=True))
@@ -971,10 +972,8 @@ class Item_VLM_OpPoint (Item_Abstract):
         # Show non-modal popup (no nested event loop)
         self._popup_menu.popup(pos)
 
-        # When the menu hides, clear the flag and set flag to skip first pan drag
+        # When the menu hides, clear the flag
         def on_hide():
-            if isinstance(self.viewBox, ViewBox_Fixed):
-                self.viewBox.set_skip_next_drag(True)
             self._popup_menu_is_open = False
 
         aMenu.aboutToHide.connect(on_hide)
@@ -1210,10 +1209,7 @@ class Item_VLM_Polar (Item_Abstract):
         self._popup_menu  = None                        # popup menu for variable selection
         self._popup_menu_is_open = False
 
-        # Create custom ViewBox - see ViewBox_Fixed class for infos
-        custom_viewbox = ViewBox_Fixed(enableMenu=False)   # parent=self, 
-
-        super().__init__(*args, viewBox=custom_viewbox, **kwargs)
+        super().__init__(*args, **kwargs)
 
         self.setContentsMargins ( 0,20,10,10)
 
@@ -1331,10 +1327,8 @@ class Item_VLM_Polar (Item_Abstract):
         # Show non-modal popup (no nested event loop)
         self._popup_menu.popup(pos)
 
-        # When the menu hides, clear the flag and set flag to skip first pan drag
+        # When the menu hides, clear the flag
         def on_hide():
-            if isinstance(self.viewBox, ViewBox_Fixed):
-                self.viewBox.set_skip_next_drag(True)
             self._popup_menu_is_open = False
 
         aMenu.aboutToHide.connect(on_hide)
@@ -2219,37 +2213,6 @@ class Item_Airfoils (Item_Abstract):
 #-------------------------------------------------------------------------------
 
 
-class ViewBox_Fixed (pg.ViewBox):
-    """
-    This subclass replaces the pyqtgraph ViewBox to allow skipping the first drag event
-    after a context menu interaction. This prevents sudden jumps in the view when the user
-    interacts with the context menu and pan/drags the view immediately after.
-    """
-    
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-
-        self._skip_next_drag_start = False
-    
-    @override
-    def mouseDragEvent(self, ev, axis=None):
-        """ Skip the first drag start after menu closes to prevent jump """
-
-        if self.state['mouseMode'] == pg.ViewBox.PanMode:
-            if self._skip_next_drag_start and ev.isStart():
-                ev.accept()
-                self._skip_next_drag_start = False
-                return
-        
-        # Normal processing
-        super().mouseDragEvent(ev, axis)
-
-
-    def set_skip_next_drag(self, skip: bool):
-        """ Set whether to skip the next drag start event """
-        self._skip_next_drag_start = skip
-
-
 class Item_Polars (Item_Abstract):
     """ 
     Diagram (Plot) Item for polars 
@@ -2268,10 +2231,7 @@ class Item_Polars (Item_Abstract):
         self._popup_menu  = None                        # popup menu for variable selection
         self._popup_menu_is_open = False
 
-        # Create custom ViewBox - see ViewBox_Fixed class for infos
-        custom_viewbox = ViewBox_Fixed(enableMenu=False)   # parent=self, 
-
-        super().__init__(*args, viewBox=custom_viewbox, **kwargs)
+        super().__init__(*args, **kwargs)
 
         # connect to model signals
 
@@ -2441,10 +2401,8 @@ class Item_Polars (Item_Abstract):
         # Show non-modal popup (no nested event loop)
         self._popup_menu.popup(pos)
 
-        # When the menu hides, clear the flag and set flag to skip first pan drag
+        # When the menu hides, clear the flag
         def on_hide():
-            if isinstance(self.viewBox, ViewBox_Fixed):
-                self.viewBox.set_skip_next_drag(True)
             self._popup_menu_is_open = False
 
         aMenu.aboutToHide.connect(on_hide)
