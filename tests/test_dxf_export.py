@@ -43,6 +43,7 @@ class TestDxfHingeLine(unittest.TestCase):
         artist.plot_planform = Mock()
         artist.plot_hingeLine = Mock()
         artist.plot_wingSections = Mock()
+        artist.plot_twist = Mock()
         artist.plot_flapLines = Mock()
         artist.plot_title = Mock()
         artist.plot_airfoils = Mock()
@@ -55,6 +56,7 @@ class TestDxfHingeLine(unittest.TestCase):
         artist.plot_planform = Mock()
         artist.plot_hingeLine = Mock()
         artist.plot_wingSections = Mock()
+        artist.plot_twist = Mock()
         artist.plot_flapLines = Mock()
         artist.plot_title = Mock()
         artist.plot_airfoils = Mock()
@@ -102,6 +104,35 @@ class TestDxfPlanformGeometry(unittest.TestCase):
 
         self.assertEqual(len(modelspace.query("SPLINE")), 0)
         self.assertEqual(len(modelspace.query("LWPOLYLINE")), 2)
+
+
+
+class TestDxfTwist(unittest.TestCase):
+
+    def _texts(self, is_twisted: bool) -> list[str]:
+        def section(x, twist, defines_twist, is_root=False):
+            return SimpleNamespace(x=x, twist=twist, defines_twist=defines_twist, is_root=is_root,
+                                   line=lambda: ([x, x], [0.0, 200.0]))
+        sections = [section(0.0, 0.0, True, is_root=True),
+                    section(400.0, -1.0, False),
+                    section(1000.0, -2.5, True)]
+        planform = SimpleNamespace(
+            chord_root=200.0,
+            wingSections=SimpleNamespace(is_twisted=is_twisted, without_for_panels=sections),
+        )
+        artist = Dxf_Wing_Artist(SimpleNamespace(planform=planform))
+        artist.plot_twist()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "twist.dxf"
+            artist.save(str(path))
+            return [entity.dxf.text for entity in ezdxf.readfile(path).modelspace().query("TEXT")]
+
+    def test_twist_labels_only_for_defining_non_root_sections(self):
+        self.assertEqual(self._texts(is_twisted=True), ["Twist -2.5°"])
+
+    def test_no_twist_labels_for_untwisted_wing(self):
+        self.assertEqual(self._texts(is_twisted=False), [])
 
 
 if __name__ == "__main__":

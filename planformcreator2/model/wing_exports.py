@@ -1358,6 +1358,25 @@ class Dxf_Wing_Artist (Dxf_Artist):
             self._plot(Cad_Line ([p1,p2]))
 
 
+    def plot_twist (self):
+        """Plot twist of sections defining twist between section marker and airfoil."""
+
+        if not self.planform.wingSections.is_twisted:
+            return
+
+        fontsize = (self.planform.chord_root / 230.0) * 5.0
+
+        sec : WingSection
+        for sec in self.wingSections:
+            if not sec.defines_twist or sec.is_root:                    # root is the 0° reference
+                continue
+
+            _, le_te = sec.line()
+            y_base = self._y_mirror (le_te)[0] + 50 - fontsize / 2      # above marker, below airfoil
+            self._plot(Cad_Text(f"Twist {sec.twist:.1f}°", (sec.x, y_base), fontsize,
+                                align=TextAlign.LEFT))              # starts at section - twist starts here
+
+
     def plot_airfoils (self, te_gap_mm = None, use_nick = False):
         # plot the airfoils in real size to the left of the planform
         # an absolute Te gap is set
@@ -1418,6 +1437,7 @@ class Dxf_Wing_Artist (Dxf_Artist):
             self.plot_hingeLine()
             self.plot_flapLines()
         self.plot_wingSections()
+        self.plot_twist()
         self.plot_title()
         self.plot_airfoils(te_gap_mm=self._te_gap_mm, use_nick=self._use_nick)
 
