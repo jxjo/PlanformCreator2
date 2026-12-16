@@ -821,8 +821,7 @@ class Mesh_Strategy_Smooth (Mesh_Strategy):
         section_yn = np.array ([section.xn for section in sections])
 
         if len (section_yn) > len (yn_stations):
-            logger.warning (f"{self}: not enough y stations for all wing sections")
-            return yn_stations
+            raise ValueError ("Not enough spanwise stations for all wing sections")
 
         # Reserve a different, nearby station for every section. Reserving stations
         # from root to tip ensures that their indices, and therefore their order,
@@ -864,7 +863,8 @@ class Mesh_Strategy_Smooth (Mesh_Strategy):
         yn_max = self.yn_max() 
 
         # raw distribution up to y_max
-        yn_stations = self.yn_rel_stations (self.wy_panels_span) * yn_max 
+        n_panels = max (self.wy_panels_span, len (self.wingSections_mesh) - 1)
+        yn_stations = self.yn_rel_stations (n_panels) * yn_max 
 
         # stretch narrow root and tip panels before fixing section stations
         yn_stations = self._apply_width_min (yn_stations)

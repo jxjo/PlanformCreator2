@@ -437,6 +437,16 @@ class Wing:
         return self._planform
     
     @property
+    def is_twisted (self) -> bool:
+        """ True if the wing sections define a twist"""
+        return self._planform.wingSections.is_twisted
+
+    @property
+    def is_dihedral (self) -> bool:
+        """ True if the wing sections define a dihedral"""
+        return self._planform.wingSections.is_dihedral
+    
+    @property
     def wingspan (self) -> float:
         """ wingspan including fuselage""" 
         return self.halfspan * 2 + self.fuselage_width
@@ -617,8 +627,7 @@ class Wing:
 
         if self._vlm_wing is None: 
 
-            # create new VLM_Wing - mesh with current wing sections will be created if needed
-            self._vlm_wing = VLM_Wing (self)
+            self._vlm_wing = VLM_Wing (self, apply_dihedral=True)
 
         return self._vlm_wing
 

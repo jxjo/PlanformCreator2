@@ -1070,10 +1070,11 @@ class WingSection :
         - a fixed position xn (like root or tip section) 
         - a fixed chord cn    
 
-    A section may have an explicit twist.
+    A section may have an explicit twist and dihedral.
     """
 
-    MAX_TWIST = 10.0
+    MAX_TWIST    = 10.0
+    MAX_DIHEDRAL = 60.0
 
     def __init__(self, planform : 'Planform', dataDict: dict = None):
         super().__init__()
@@ -1106,10 +1107,15 @@ class WingSection :
             self._cn = clip (self._cn, 0.0, 1.0)
             self._cn = round (self._cn, 10)
 
-        self._twist: float | None = 0.0 if self.is_root_or_tip else None
+        self._twist: float | None = 0.0 if self.is_root else None
         if not self.is_root:
             twist = fromDict (dataDict, "twist", None)
             self.set_twist (float (twist) if twist is not None else None)
+
+        self._dihedral: float | None = 0.0 if self.is_root else None        # tip has no dihedral
+        if not self.is_tip:
+            dihedral = fromDict (dataDict, "dihedral", None)
+            self.set_dihedral (float (dihedral) if dihedral is not None else None)
 
         # sanity root and tip  
 
@@ -1170,6 +1176,8 @@ class WingSection :
         toDict (d, "flap_group",    self.flap_group)
         if self.defines_twist and not self.is_root:
             toDict (d, "twist", self._twist)
+        if self.defines_dihedral:
+            toDict (d, "dihedral", self._dihedral)
         if self.is_for_panels:
             toDict (d, "is_for_panels", self.is_for_panels)
 
@@ -1446,8 +1454,9 @@ class WingSection :
         Return defined or spanwise interpolated twist in degrees.
 
         Section twist is measured in degrees relative to the root.
-        Root and tip always define twist, with the root fixed at zero.
-        Other sections interpolate between defining sections unless they store
+        Root always defines twist, fixed at zero.
+        Other sections interpolate between defining sections - outboard of the last
+        defining section the twist is constant - unless they store
         an explicit twist, including zero.
         """
         if self.is_root:
@@ -1463,8 +1472,7 @@ class WingSection :
         if self.is_root:
             return
         if aVal is None:
-            if not self.is_tip:
-                self._twist = None
+            self._twist = None
             return
         if not isfinite (aVal):
             raise ValueError ("Wing section twist must be finite")
@@ -1479,10 +1487,54 @@ class WingSection :
 
 
     def set_defines_twist (self, aBool: bool) -> None:
-        """ Fix the current twist or interpolate; root and tip stay defining. """
-        if self.is_root_or_tip:
+        """ Fix the current twist or interpolate; the root always defines. """
+        if self.is_root:
             return
         self.set_twist (self.twist if aBool else None)
+
+
+    @property
+    def dihedral (self) -> float:
+        """ 
+        Return defined or inherited dihedral in degrees.
+
+        The root always defines dihedral, the tip has none (0.0).
+        Other sections take the dihedral of the next defining section inboard
+        unless they store an explicit dihedral, including zero.
+        """
+        if self.is_tip:
+            return 0.0
+        if self._dihedral is not None:
+            return self._dihedral
+
+        return self._planform.wingSections.dihedral_at (self.x)
+
+
+    def set_dihedral (self, aVal: float | None) -> None:
+        """ Set dihedral to one decimal within +/- MAX_DIHEDRAL; None inherits from inboard. """
+        if self.is_tip:
+            return
+        if aVal is None:
+            if not self.is_root:
+                self._dihedral = None
+            return
+        if not isfinite (aVal):
+            raise ValueError ("Wing section dihedral must be finite")
+
+        self._dihedral = round (clip (aVal, -self.MAX_DIHEDRAL, self.MAX_DIHEDRAL), 1)
+
+
+    @property
+    def defines_dihedral (self) -> bool:
+        """ True if this section defines dihedral, including an explicit zero. """
+        return self._dihedral is not None
+
+
+    def set_defines_dihedral (self, aBool: bool) -> None:
+        """ Fix the current dihedral or inherit it from inboard; root defines, tip has none. """
+        if self.is_root_or_tip:
+            return
+        self.set_dihedral (self.dihedral if aBool else None)
 
 
     @property
@@ -1794,6 +1846,12 @@ class WingSections (list [WingSection]):
         return any (section.twist != 0.0 for section in self if section.defines_twist)
 
 
+    @property
+    def is_dihedral (self) -> bool:
+        """True if any defining wing section has nonzero dihedral."""
+        return any (section.dihedral != 0.0 for section in self if section.defines_dihedral)
+
+
     def twist_at (self, x: float) -> float:
         """Interpolate defined section twist at span position x in mm."""
         if not isfinite (x):
@@ -1803,6 +1861,18 @@ class WingSections (list [WingSection]):
         twist = float (np.interp (x, [section.x for section in sections],
                                  [section.twist for section in sections]))
         return round (twist, 3)
+
+
+    def dihedral_at (self, x: float) -> float:
+        """Dihedral at span position x in mm - constant from the last defining section at or inboard of x."""
+        if not isfinite (x):
+            raise ValueError ("Dihedral position must be finite")
+
+        dihedral = 0.0
+        for section in self:
+            if section.defines_dihedral and section.x <= x:
+                dihedral = section._dihedral
+        return dihedral
 
 
     def _as_list_of_dict (self) -> list[dict]:

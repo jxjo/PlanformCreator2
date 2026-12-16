@@ -569,8 +569,12 @@ class Exporter_Xflr5 (Exporter_Abstract):
             for xOffset in newSectionXml.iter('xOffset'):
                 xOffset.text = f"{section_le:.2f}"  
 
+            # Xflr5: each section defines its values - write inherited / interpolated ones
             for dihedral in newSectionXml.iter('Dihedral'):
-                dihedral.text = f"0.0"
+                dihedral.text = f"{section.dihedral:.2f}"
+
+            for twist in newSectionXml.iter('Twist'):
+                twist.text = f"{section.twist:.2f}"
 
             # export airfoil - use nick name? 
             #   Xflr5 uses always the airfoil name - not the file name to identify airfoils
@@ -1045,8 +1049,11 @@ class Exporter_FLZ (Exporter_Abstract):
 
             width = (self.right_section.x - self.left_section.x) / 1000
             refChord = 0.0 
-            twist = 0.0 
-            dihedral = 0.0
+
+            # dihedral of the inboard section applies outboard - twist is at the outboard section
+            inboard, outboard = sorted ((self.left_section, self.right_section), key=lambda s: s.x)
+            twist    = outboard.twist
+            dihedral = inboard.dihedral
 
             le_y_left  = self.left_section.le_te() [0] 
             le_y_right = self.right_section.le_te()[0] 

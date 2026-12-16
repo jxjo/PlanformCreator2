@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## 5.0.3
+
+### Added
+
+- Planform: Twist of wing sections - set per section, interpolated in between, the tip inherits it unless defined
+- Planform: Dihedral of wing sections - set per section, inherited from the next section inboard
+- Paneling: New 3D view of the paneled wing with mouse rotation, standard views (Iso, Top, Back, Fit) and wing sections
+- Paneling: Cp colors of the panels also in the 3D view
+- Paneling: Flow arrow in the 3D view showing the angle of attack of the current operating point
+- VLM: Analysis takes twist and dihedral of the wing into account
+- XFLR5, flow5, FLZ export: Take over twist and dihedral of the wing sections
+- DXF export: Show twist at the wing sections
+
+### Changed
+
+- PyOpenGL is a new dependency for the 3D view
+
+
 ## 5.0.2
 
 ### Added

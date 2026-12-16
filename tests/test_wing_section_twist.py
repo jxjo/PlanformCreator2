@@ -24,14 +24,13 @@ def test_is_twisted_tracks_nonzero_defining_sections (tmp_path):
     assert not sections.is_twisted
 
 
-def test_default_twist_is_interpolated_except_at_root_and_tip (tmp_path):
+def test_default_twist_is_interpolated_except_at_root (tmp_path):
     wing = Wing (None, defaultDir=str (tmp_path))
     sections = wing.planform.wingSections
 
     assert all (section.twist == 0.0 for section in sections)
-    assert all (section.defines_twist == section.is_root_or_tip for section in sections)
-    assert all ("twist" not in section._as_dict () for section in sections[:-1])
-    assert sections[-1]._as_dict ()["twist"] == 0.0
+    assert all (section.defines_twist == section.is_root for section in sections)
+    assert all ("twist" not in section._as_dict () for section in sections)
 
     section = sections[1]
     section.set_twist (3.26)
@@ -170,22 +169,36 @@ def test_defines_twist_toggle_preserves_current_value (tmp_path):
     assert section.twist != 0.0
 
 
-def test_root_and_tip_cannot_stop_defining_twist (tmp_path):
+def test_root_cannot_stop_defining_twist (tmp_path):
     wing = Wing (None, defaultDir=str (tmp_path))
-    root, tip = wing.planform.wingSections[0], wing.planform.wingSections[-1]
-    tip.set_twist (3.0)
+    root = wing.planform.wingSections[0]
 
-    for section in (root, tip):
-        section.set_defines_twist (False)
-        section.set_twist (None)
-        assert section.defines_twist
+    root.set_defines_twist (False)
+    root.set_twist (None)
+    assert root.defines_twist
 
     root.set_twist (-10.0)
     assert root.twist == 0.0
-    assert tip.twist == 3.0
 
 
-def test_tip_with_null_twist_defaults_to_zero (tmp_path):
+def test_tip_inherits_twist_unless_defined (tmp_path):
+    wing = Wing (None, parameters={
+        "pc2_version": 5,
+        "wingSections": [{"xn": 0.0}, {"xn": 0.5, "twist": -4.0}, {"xn": 1.0}],
+    }, defaultDir=str (tmp_path))
+    tip = wing.planform.wingSections[-1]
+
+    assert not tip.defines_twist
+    assert tip.twist == -4.0
+
+    tip.set_defines_twist (True)
+    tip.set_twist (1.0)
+    assert tip.twist == 1.0
+    tip.set_defines_twist (False)
+    assert tip.twist == -4.0
+
+
+def test_tip_with_null_twist_inherits_last_defined_twist (tmp_path):
     wing = Wing (None, parameters={
         "pc2_version": 5,
         "wingSections": [{"xn": 0.0}, {"xn": 0.5, "twist": -4.0},
@@ -193,8 +206,8 @@ def test_tip_with_null_twist_defaults_to_zero (tmp_path):
     }, defaultDir=str (tmp_path))
     tip = wing.planform.wingSections[-1]
 
-    assert tip.defines_twist
-    assert tip.twist == 0.0
+    assert not tip.defines_twist
+    assert tip.twist == -4.0
 
 
 @pytest.mark.parametrize ("xn, expected", [

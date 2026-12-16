@@ -81,7 +81,7 @@ class TestVLMOpPointApi (unittest.TestCase):
     def test_T2_lift_equals_weight_by_construction (self):
         """ Lift = CL * q_dyn * area == wing_load * area * g - the key regression invariant """
         op = self._t2_op_point (wing_cl=0.6, wing_load=8.0)
-        wing_area = op.polar.vlm_wing.wing_area_panels
+        wing_area = op.polar.vlm_wing.wing_area_projected
 
         lift   = 0.6 * op.q_dyn * wing_area
         weight = op.polar.t2_wing_load * wing_area * 9.81
@@ -115,6 +115,6 @@ class TestVLMOpPointApi (unittest.TestCase):
             round (vtas_from_q_dyn (q_dyn_from_load (op.polar.t2_wing_load, 0.6)), 2))
         self.assertAlmostEqual (
             results[VLM_Var.WING_LIFT],
-            op.polar.t2_wing_load * op.wing.wing_area_panels * 9.81)
+            op.polar.t2_wing_load * op.wing.wing_area_projected * 9.81)
         np.testing.assert_allclose (results[VLM_Var.LIFT_SPAN],
                                     np.full (2, q_dyn_from_load (op.polar.t2_wing_load, 0.6)))

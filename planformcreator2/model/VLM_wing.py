@@ -264,7 +264,7 @@ class VLM_Wing:
 
     """
 
-    def __init__ (self, wing: Wing):
+    def __init__ (self, wing: Wing, *, apply_dihedral: bool = False):
 
         self._wing          = wing
 
@@ -274,37 +274,47 @@ class VLM_Wing:
         self._Gamma         = None                  # circulation
         self._Q_ind         = None 
         self._A_ges         = None                  # total panel area in m²
-        self._stripes_y     = None                  # y (middle) of stripes 
-        self._stripes_width = None                  # width of stripes 
+        self._stripes_y     = None                  # stripe centers in the master planform
+        self._stripes_width = None                  # stripe widths in the master planform
+        self._stripes_width_y_3d = None             # global-y component of physical stripe widths
         self._stripes_chord = None                  # chord of stripes
         self._stripes_twist = None                  # geometric twist of stripes in degrees
         self._stripes_area  = None                  # area of stripes
 
         # geometry data from real Wing used for VLM calculation in [m]
 
-        plan_area           = wing.planform.calc_area()
         wing_span           = wing.planform.span * 2.0 / 1000.0
-        mac, mac_le_y, np   = wing.planform.calc_mac_np()
+        mac, mac_le_y, npt  = wing.planform.calc_mac_np()
 
-        self._wing_area     = plan_area * 2.0 / 1_000_000.0
+        self._wing_area_projected = None
+        self._wing_span_3d  = wing_span
         self._mac           = mac / 1000.0
         self._mac_le_x      = mac_le_y / 1000.0
-        self._np            = (np[0] / 1000.0, np[1] / 1000.0)
+        self._np            = (npt[0] / 1000.0, npt[1] / 1000.0)
 
         # get mesh, create panels for the right wing side
 
-        y_stations, x_stations, sections  = wing.planform_mesh.create_mesh()
+        y_stations, x_stations, sections = wing.planform_mesh.create_mesh()
 
-        self._stations_y    = y_stations / 1000.0   # spanwise mesh stations in meters
-        self._stations_x    = x_stations / 1000.0   # chordwise mesh stations in meters
-        self._sections      = sections              # wing sections of the actual mesh
+        self._stations_y    = y_stations / 1000.0   # span stations in the master planform [m]
+        self._stations_x    = x_stations / 1000.0   # chordwise stations in the master planform [m]
+        self._sections      = sections
 
-        panels_by_stripe, distorted = self._generate_panels ()
+        if apply_dihedral:
+            panel_y_stations_3d, panel_z_stations_3d = self._span_to_yz_3d (self._stations_y)
+        else:
+            panel_y_stations_3d = self._stations_y
+            panel_z_stations_3d = np.zeros_like (panel_y_stations_3d)
 
+        panel_x_stations_3d = self._stations_x
+        panels_by_stripe, distorted = self._generate_panels (
+            panel_x_stations_3d, panel_y_stations_3d, panel_z_stations_3d)
+
+        self._stations_y_3d = panel_y_stations_3d   # 3D span stations incl. dihedral [m]
+        self._stations_z_3d = panel_z_stations_3d
         self._panels_by_stripe = panels_by_stripe   # panels indexed by span stripe, then chordwise
         self._has_distorted = distorted             # indicate distorted (bad) panels
-        self._wing_ar       = wing_span**2 / self.wing_area_panels
-        self._sections_y    = None                  # y position of wing sections in m
+        self._sections_y    = None                  # span positions of wing sections in the master planform
         self._sections_chord = None                 # chord of wing sections in m
 
         # A planform change can alter blends even when the sections are retained.
@@ -321,28 +331,45 @@ class VLM_Wing:
 
 
     @property
-    def wing_area (self) -> float:
-        """Total wing area including fuselage  [m²]"""
-        return self._wing_area
-
-    @property
-    def wing_area_panels (self) -> float:
-        """Total reference area of the VLM panels [m²]."""
+    def wing_area_3d (self) -> float:
+        """Total physical 3D surface area of the full wing [m²]."""
         return self.A_ges * 2.0
 
 
     @property
-    def wing_ar (self) -> float:
-        """Aspect ratio of the wing"""
-        return self._wing_ar
+    def wing_area_projected (self) -> float:
+        """Projected planform reference area of the full wing [m²]."""
+        if self._wing_area_projected is None:
+            self._wing_area_projected = float (
+                np.sum (self.stripes_chord * self.stripes_width_y_3d) * 2.0)
+        return self._wing_area_projected
+
+
+    @property
+    def wing_span_3d (self) -> float:
+        """Full span measured along the physical 3D wing [m]."""
+        return self._wing_span_3d
+
+
+    @property
+    def wing_span_projected (self) -> float:
+        """Horizontal tip-to-tip span used for aerodynamic aspect ratio [m]."""
+        return float (self.stripes_width_y_3d.sum () * 2.0)
+
+
+    @property
+    def wing_ar_projected (self) -> float:
+        """Standard aspect ratio based on projected span and projected area."""
+        return self.wing_span_projected**2 / self.wing_area_projected
+
 
     @property
     def wing_loading (self) -> float:
         """Wing loading in [N/m²]"""
-        if self.wing_area_panels is None or self._wing.mass is None:
+        if self.wing_area_projected is None or self._wing.mass is None:
             return None
         g = 9.80665  # m/s²
-        return self._wing.mass * g / self.wing_area_panels
+        return self._wing.mass * g / self.wing_area_projected
 
     @property
     def cm_ref_x (self) -> float:
@@ -369,7 +396,7 @@ class VLM_Wing:
 
     @property
     def sections_y (self) -> np.ndarray:
-        """ y position of wing sections in m"""
+        """Span positions of wing sections in the master planform [m]."""
 
         if self._sections_y is None:
             y = [section.x / 1000 for section in self.sections]
@@ -388,21 +415,70 @@ class VLM_Wing:
 
     @property
     def stations_y (self) -> np.ndarray:
-        """ y position of spanwise mesh stations in m"""
+        """Span positions of mesh stations in the master planform [m]."""
         return self._stations_y
 
 
     @property
     def stations_x (self) -> np.ndarray:
-        """ x position of chordwise mesh stations in m"""
+        """Chordwise positions of mesh stations in the master planform [m]."""
         return self._stations_x
+
+
+    def mesh_coordinates (self, twisted: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        3D coordinates x, y, z of the mesh nodes [m] - shape (n span stations, n chord stations).
+
+        Without twist these are the panel corners of the aerogrid. With twist the
+        chord lines are rotated about their quarter chord point (like Xflr5) - for display only,
+        as the VLM applies twist as an angle in the boundary condition.
+        """
+        return self.chord_points_3d (self._stations_y, self._stations_x, twisted=twisted)
+
+
+    def chord_points_3d (self, span: np.ndarray, x: np.ndarray,
+                         twisted: bool = False) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        3D coordinates x, y, z [m] of chordwise points of the master planform - like the mesh.
+
+        Args:
+            span: span positions in the master planform [m] - shape (n,)
+            x:    chordwise positions [m] from leading to trailing edge - shape (n, m)
+            twisted: rotate the chord lines about their quarter chord point
+        """
+        span = np.asarray (span, dtype=float)
+        x    = np.array (x, dtype=float)
+
+        # dihedral of the mesh - interpolated between the mesh stations
+        stations_gamma = np.arctan2 (np.gradient (self._stations_z_3d), np.gradient (self._stations_y_3d))
+        y_3d  = np.interp (span, self._stations_y, self._stations_y_3d)
+        z_3d  = np.interp (span, self._stations_y, self._stations_z_3d)
+        gamma = np.interp (span, self._stations_y, stations_gamma)
+
+        y = np.repeat (y_3d[:, np.newaxis], x.shape[1], axis=1)
+        z = np.repeat (z_3d[:, np.newaxis], x.shape[1], axis=1)
+
+        if not twisted:
+            return x, y, z
+
+        theta  = np.radians ([self._wing.planform.wingSections.twist_at (s * 1000.0) for s in span])
+        x_axis = x[:, 0] + 0.25 * (x[:, -1] - x[:, 0])
+
+        # twist rotates about the local, tilted span axis
+        dx = x - x_axis[:, np.newaxis]
+        h  = -dx * np.sin (theta)[:, np.newaxis]                    # positive twist: leading edge up
+
+        x = x_axis[:, np.newaxis] + dx * np.cos (theta)[:, np.newaxis]
+        y = y - h * np.sin (gamma)[:, np.newaxis]
+        z = z + h * np.cos (gamma)[:, np.newaxis]
+        return x, y, z
 
 
     @property
     def stations_cn (self) -> np.ndarray:
         """ normed chord of spanwise mesh stations"""
-        stations_le = self.stations_x[ :,0]
-        stations_te = self.stations_x[ :,-1]
+        stations_le = self.stations_x[:, 0]
+        stations_te = self.stations_x[:, -1]
         root_chord = stations_te[0] - stations_le[0]
         return (stations_te - stations_le) / root_chord
 
@@ -488,20 +564,35 @@ class VLM_Wing:
 
     @property
     def stripes_y (self) -> np.ndarray:
-        """ y position of panel stripes (middle of panel)"""
+        """Span positions of stripe centers in the master planform [m]."""
 
-        if self._stripes_y is None: 
-            self._stripes_y = np.array ([stripe[0].offset_k[1] for stripe in self.panels_by_stripe])
+        if self._stripes_y is None:
+            self._stripes_y = (self.stations_y[:-1] + self.stations_y[1:]) / 2.0
         return self._stripes_y
 
 
     @property
     def stripes_width (self) -> np.ndarray:
-        """ width of panel stripes"""
+        """Spanwise stripe widths in the master planform [m]."""
 
-        if self._stripes_width is None: 
-            self._stripes_width = np.array ([stripe[0].b for stripe in self.panels_by_stripe])
+        if self._stripes_width is None:
+            self._stripes_width = np.diff (self.stations_y)
         return self._stripes_width
+
+
+    @property
+    def stripes_width_y_3d (self) -> np.ndarray:
+        """Global-y component of each physical panel stripe width [m]."""
+
+        if self._stripes_width_y_3d is None:
+            if self.panels_by_stripe:
+                y_edges = np.array ([stripe[0].p0[1] for stripe in self.panels_by_stripe] +
+                                    [self.panels_by_stripe[-1][0].p3[1]])
+                self._stripes_width_y_3d = np.diff (y_edges)
+            else:
+                self._stripes_width_y_3d = np.array ([], dtype=float)
+        return self._stripes_width_y_3d
+
 
     @property
     def stripes_chord (self) -> np.ndarray:
@@ -629,11 +720,37 @@ class VLM_Wing:
     # ----- private --------------------------------------------------
       
 
-    def _generate_panels (self) -> tuple[list[list[VLM_Panel]], bool]:
+    def _span_to_yz_3d (self, span_positions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Map master-planform span positions to physical 3D y and z coordinates [m].
+
+        Each defining section sets the absolute dihedral angle outward to the next
+        defining section. Coordinates accumulate from the root to keep the wing continuous.
+        """
+
+        sections = [section for section in self._wing.planform.wingSections
+                    if section.defines_dihedral or section.is_tip]
+        
+        breaks   = np.array ([section.x / 1000.0 for section in sections])
+        angles   = np.radians ([section.dihedral for section in sections[:-1]])
+        lengths  = np.diff (breaks)
+        y_breaks = np.concatenate (([0.0], np.cumsum (lengths * np.cos (angles))))
+        z_breaks = np.concatenate (([0.0], np.cumsum (lengths * np.sin (angles))))
+
+        positions = np.asarray (span_positions, dtype=float)
+        if np.any (~np.isfinite (positions)) or np.any (positions < breaks[0]) or np.any (positions > breaks[-1]):
+            raise ValueError ("Span positions must be finite and within the wing")
+        
+        return np.interp (positions, breaks, y_breaks), np.interp (positions, breaks, z_breaks)
+
+
+    @staticmethod
+    def _generate_panels (x_stations_3d: np.ndarray, y_stations_3d: np.ndarray,
+                          z_stations_3d: np.ndarray) -> tuple[list[list[VLM_Panel]], bool]:
         """ 
         Generate and return all panels of right half wing based on y and x station arrays of the mesh.
 
-        The mesh is in [mm] - VLM uses [m]
+        The supplied station arrays define 3D panel coordinates in [m]. Planform
+        transformations are handled by the caller.
         
         Returns:
             panels 
@@ -654,29 +771,29 @@ class VLM_Wing:
         t0 = perf_counter()
 
         panels_by_stripe = []
-        y_stations  = self._stations_y
-        x_stations  = self._stations_x
-        nx_stations = x_stations.shape[1]
+        nx_stations = x_stations_3d.shape[1]
 
-        for iy in range (len(y_stations) -1): 
+        for iy in range (len(y_stations_3d) - 1):
 
             # get y values of one panel stripe 
 
-            y1 = y_stations [iy]
-            y2 = y_stations [iy+1]
+            y1_3d = y_stations_3d[iy]
+            y2_3d = y_stations_3d[iy + 1]
+            z1_3d = z_stations_3d[iy]
+            z2_3d = z_stations_3d[iy + 1]
 
-            x1_arr = x_stations [iy]
-            x2_arr = x_stations [iy+1]
+            x1_stations_3d = x_stations_3d[iy]
+            x2_stations_3d = x_stations_3d[iy + 1]
             stripe_panels = []
 
             # create n-1 panels of the stripe starting at le towards 
 
             for ip in range (nx_stations - 1):
 
-                p0 = Point_3D (x1_arr[ip],   y1, 0.0)
-                p1 = Point_3D (x1_arr[ip+1], y1, 0.0)
-                p2 = Point_3D (x2_arr[ip+1], y2, 0.0)
-                p3 = Point_3D (x2_arr[ip],   y2, 0.0)
+                p0 = Point_3D (x1_stations_3d[ip],     y1_3d, z1_3d)
+                p1 = Point_3D (x1_stations_3d[ip + 1], y1_3d, z1_3d)
+                p2 = Point_3D (x2_stations_3d[ip + 1], y2_3d, z2_3d)
+                p3 = Point_3D (x2_stations_3d[ip],     y2_3d, z2_3d)
                 panel = VLM_Panel (p0, p1, p2, p3) 
 
                 stripe_panels.append (panel)
@@ -688,7 +805,7 @@ class VLM_Wing:
 
         dt = perf_counter() - t0
         n_panels = sum (len (stripe) for stripe in panels_by_stripe)
-        logger.debug (f"{self} {n_panels} panels created in {dt:.4f}s")
+        logger.debug (f"{n_panels} panels created in {dt:.4f}s")
 
         return panels_by_stripe, has_distorted_panels 
         
@@ -2131,7 +2248,7 @@ class VLM_OpPoint:
             q_dyn = self._q_dyn_at (results[VLM_Var.WING_CL])
             vtas = self.polar.vtas if self.polar.is_T1 else vtas_from_q_dyn (q_dyn)
             results[VLM_Var.WING_LIFT] = (
-                results[VLM_Var.WING_CL] * q_dyn * self.wing.wing_area_panels
+                results[VLM_Var.WING_CL] * q_dyn * self.wing.wing_area_projected
                 if q_dyn is not None else np.nan)
             results[VLM_Var.LIFT_SPAN] *= q_dyn if q_dyn is not None else np.nan
             results[VLM_Var.WING_VTAS] = round (vtas, 2) if vtas is not None else None
@@ -2203,7 +2320,7 @@ class VLM_OpPoint:
             return 0.0
 
         Cl   = self.aero_results[VLM_Var.WING_CL]
-        ar   = self.wing.wing_ar
+        ar   = self.wing.wing_ar_projected
         Cd_ind_elliptical = Cl**2 / (np.pi * ar) if ar != 0.0 else 0.0
 
         return Cd_ind_elliptical
@@ -2240,15 +2357,16 @@ class VLM_OpPoint:
 
         # stripe geometry and properties
 
-        y           = self.wing.stripes_y                               # y position of each stripe
-        dy          = self.wing.stripes_width                           # width of each stripe
-        chord       = self.wing.stripes_chord                           # chord of each stripe
+        stripe_center_y   = self.wing.stripes_y
+        stripe_width      = self.wing.stripes_width
+        stripe_width_y_3d = self.wing.stripes_width_y_3d
+        chord             = self.wing.stripes_chord                     # chord of each stripe
 
         # stripe lift and cl
 
-        lift_coeff_span = lift_coeff_panels.reshape (ns, nx).sum (axis=1) / dy
+        lift_coeff_span = lift_coeff_panels.reshape (ns, nx).sum (axis=1) / stripe_width
 
-        cl_vlm            = lift_coeff_span / chord
+        cl_vlm = lift_coeff_span * stripe_width / (stripe_width_y_3d * chord)
 
         # build mask for > cl_max and vlm error
 
@@ -2276,12 +2394,12 @@ class VLM_OpPoint:
         if cl_limit_mask.any() or VLM_error.any():
             CL   = np.nan
         else:
-            CL   = np.sum (lift_coeff_span * dy) * 2.0 / self.wing.wing_area_panels
+            CL   = np.sum (lift_coeff_span * stripe_width) * 2.0 / self.wing.wing_area_projected
 
         # -- 
 
         results = {}
-        results[VLM_Var.Y]              = y
+        results[VLM_Var.Y]              = stripe_center_y
         results[VLM_Var.CL]             = cl
         results[VLM_Var.CL_VLM]         = cl_vlm
         results[VLM_Var.CL_MAX_AIRFOIL] = cl_max 
@@ -2306,11 +2424,11 @@ class VLM_OpPoint:
                     q_dyn: float | None, cp: np.ndarray) -> dict:
         """Calculate drag results from a completed lift solution."""
 
-        wing_area     = self.wing.wing_area_panels
+        wing_area     = self.wing.wing_area_projected
         half_wing_area= wing_area / 2.0
         chord         = self.wing.stripes_chord
-        y             = self.wing.stripes_y
-        dy            = self.wing.stripes_width
+        stripe_center_y = self.wing.stripes_y
+        stripe_width    = self.wing.stripes_width
 
         # from aero results of viscous loop per stripe
 
@@ -2324,7 +2442,7 @@ class VLM_OpPoint:
         drag_ind_span   = induced_results[VLM_Var.DRAG_IND_SPAN]
         CD_ind          = induced_results[VLM_Var.WING_CD_IND]
         Drag_ind        = induced_results[VLM_Var.WING_DRAG_IND]
-        wing_ar         = self.wing.wing_ar
+        wing_ar         = self.wing.wing_ar_projected
         efficiency      = CL**2 / (np.pi * wing_ar * CD_ind) if wing_ar != 0.0 and CD_ind != 0.0 else 0.0
 
         # drag coefficients per stripe
@@ -2339,7 +2457,7 @@ class VLM_OpPoint:
 
         # total drag coefficient of wing
 
-        CD_airfoil     = np.sum(cd_airfoil_span * dy)
+        CD_airfoil     = np.sum(cd_airfoil_span * stripe_width)
         CD             = CD_airfoil + CD_ind
 
         # drag contribution per span unit [N/m]
@@ -2363,7 +2481,7 @@ class VLM_OpPoint:
         xtr_top, xtr_bottom = self.polar.xtr_at_stripes (cl, stripe_polars)  
 
         drag_results = {
-            VLM_Var.Y:                 y,
+            VLM_Var.Y:                 stripe_center_y,
             VLM_Var.CD:                cd,
             VLM_Var.CD_IND:            cd_ind,
             VLM_Var.CD_AIRFOIL:        cd_airfoil,
@@ -2422,32 +2540,32 @@ class VLM_OpPoint:
 
         vtas    = vtas_from_q_dyn (q_dyn)
         chord   = wing.stripes_chord
-        y       = wing.stripes_y
         panels_by_stripe = wing.panels_by_stripe
 
         panel_chord = np.asarray (wing.aerogrid["l"])
         panel_gamma = 0.5 * vtas * panel_chord * cp
         gamma_half  = panel_gamma.reshape (n_stripes, wing.nx_panels).sum (axis=1)
 
-        y_edges_half = np.array ([stripe[0].p0[1] for stripe in panels_by_stripe] +
-                                 [panels_by_stripe[-1][0].p3[1]])
+        y_edges_3d_half = np.array ([stripe[0].p0[1] for stripe in panels_by_stripe] +
+                        [panels_by_stripe[-1][0].p3[1]])
+        y_centers_3d_half = (y_edges_3d_half[:-1] + y_edges_3d_half[1:]) / 2.0
 
         # full wing span distribution
-        y_full       = np.concatenate ((-y[::-1], y))
+        y_centers_3d_full = np.concatenate ((-y_centers_3d_half[::-1], y_centers_3d_half))
         gamma_full   = np.concatenate ((gamma_half[::-1], gamma_half))
-        y_edges_full = np.concatenate ((-y_edges_half[::-1], y_edges_half[1:]))
-        width_full   = np.diff (y_edges_full)
+        y_edges_3d_full = np.concatenate ((-y_edges_3d_half[::-1], y_edges_3d_half[1:]))
+        width_y_3d_full = np.diff (y_edges_3d_full)
 
         # In the Trefftz plane, each spanwise jump in bound circulation forms
         # a streamwise wake vortex. Mirroring imposes the wing's x-z symmetry.
         gamma_with_tips = np.concatenate (([0.0], gamma_full, [0.0]))
         wake_gamma      = gamma_with_tips[:-1] - gamma_with_tips[1:]
-        y_delta         = y_full[:, np.newaxis] - y_edges_full[np.newaxis, :]
-        wake_velocity   = -np.sum (wake_gamma / (4.0 * np.pi * y_delta), axis=1)
+        y_delta_3d      = y_centers_3d_full[:, np.newaxis] - y_edges_3d_full[np.newaxis, :]
+        wake_velocity   = -np.sum (wake_gamma / (4.0 * np.pi * y_delta_3d), axis=1)
 
         # final aerodynamic quantities in the Trefftz plane
         wake_velocity_half = wake_velocity[n_stripes:]
-        area_half     = wing.wing_area_panels / 2.0
+        area_half     = wing.wing_area_projected / 2.0
 
         alpha_ind     = np.degrees (np.arctan (wake_velocity_half / vtas))
         cd_ind        = 2.0 * gamma_half * wake_velocity_half / (vtas**2 * chord)
@@ -2455,8 +2573,8 @@ class VLM_OpPoint:
         drag_ind_span = q_dyn * chord * cd_ind
 
         drag_ind      = (2.0 * q_dyn / vtas**2) * np.sum (
-                            gamma_full * wake_velocity * width_full)
-        cd_ind_total  = drag_ind / (q_dyn * wing.wing_area_panels)
+                            gamma_full * wake_velocity * width_y_3d_full)
+        cd_ind_total  = drag_ind / (q_dyn * wing.wing_area_projected)
 
         return {
             VLM_Var.ALPHA_IND:      alpha_ind,
@@ -2476,9 +2594,10 @@ class VLM_OpPoint:
         nx       = self.wing.nx_panels
         ns       = int(n / nx)
 
-        wing_area = self.wing.wing_area_panels
+        wing_area = self.wing.wing_area_projected
         chord     = self.wing.stripes_chord    # Shape: (ns,)
-        dy        = self.wing.stripes_width    # Shape: (ns,)
+        stripe_width      = self.wing.stripes_width
+        stripe_width_y_3d = self.wing.stripes_width_y_3d
 
         mac       = self.wing.mac
         cm_ref_x  = self.wing.cm_ref_x                          # moment reference x-coordinate
@@ -2509,17 +2628,17 @@ class VLM_OpPoint:
         # 3. airfoil moment 
         cl = results[VLM_Var.CL]
         cm_airfoil = self.polar.cm_at_stripes(cl, stripe_polars)
-        M_airfoil_stripe = cm_airfoil * q_dyn * chord**2 * dy
+        M_airfoil_stripe = cm_airfoil * q_dyn * chord**2 * stripe_width_y_3d
 
         # Combined dimensional raw moment per stripe [N*m]
         M_stripe_global = M_stripe_vlm + M_airfoil_stripe
 
         # 4. dimensional span distribution [n/m]
-        moment_per_span = M_stripe_global / dy  
+        moment_per_span = M_stripe_global / stripe_width
 
         # 5. fixed spanwise sections normalization
         cm_total_span = moment_per_span / (q_dyn * chord**2)
-        cm_vlm_span   = (M_stripe_vlm / dy) / (q_dyn * chord**2)
+        cm_vlm_span   = (M_stripe_vlm / stripe_width) / (q_dyn * chord**2)
 
         # 6. global aircraft total cm
         M_vlm      = np.sum (M_stripe_vlm) * 2

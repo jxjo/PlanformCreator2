@@ -1182,27 +1182,14 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
         nx = vlm_wing.nx_panels
         ny = vlm_wing.ny_panels
 
-        corners = np.asarray ([[(panel.p0, panel.p1, panel.p2, panel.p3)
-                    for panel in stripe]
-                       for stripe in panels_by_stripe])
-        p0 = corners[:, :, 0, :]
-        p1 = corners[:, :, 1, :]
-        p2 = corners[:, :, 2, :]
-        p3 = corners[:, :, 3, :]
-
-        x = np.concatenate((p0[:, :, 0], p1[:, -1:, 0]), axis=1)
-        y = np.repeat(p0[:, :1, 1], nx + 1, axis=1)
-
-        x_tip = np.concatenate((p3[-1, :, 0], p2[-1, -1:, 0]))
-        y_tip = np.full(nx + 1, p3[-1, 0, 1])
-        x = np.vstack((x, x_tip))
-        y = np.vstack((y, y_tip))
+        x = np.repeat(vlm_wing.stations_y[:, np.newaxis], nx + 1, axis=1)
+        y = vlm_wing.stations_x
         z = np.asarray(z_panel).reshape(ny, nx)
 
-        # plot it - change coordinate system 
+        # Plot master planform coordinates with span on the horizontal axis.
 
-        y_mm = x * 1000
-        x_mm = y * 1000
+        x_mm = x * 1000
+        y_mm = y * 1000
 
         p = pg.PColorMeshItem (x_mm,y_mm,z, edgecolors=edgecolors, enableAutoLevels=False, width=1)
 
@@ -1294,7 +1281,7 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
         """ remove again existing color bar"""
         if self._colorBar is not None: 
             self._pi.layout.removeItem(self._colorBar)
-            self._pi.layout.setColumnMinimumWidth ( 3, 50)              # ensure width for color keeps reserved
+            self._pi.layout.setColumnMinimumWidth ( 3, 0)               # no empty space beside a 3D item to the right
             self._colorBar = None           
 
 
@@ -1306,14 +1293,18 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
         text += '- Cut off the wing tip by setting a minimum tip chord.'
         self._plot_text (text, color=QColor("red").darker(120), parentPos = (0.5,0.9), itemPos=(0.5,0.5)) #qcolors.ERROR
 
-        for stripe in self.wing.vlm_wing.panels_by_stripe:
+        vlm_wing = self.wing.vlm_wing
+        for stripe_index, stripe in enumerate(vlm_wing.panels_by_stripe):
+            span_root = vlm_wing.stations_y[stripe_index]
+            span_tip = vlm_wing.stations_y[stripe_index + 1]
             for panel in stripe:
                 if panel.is_distorted:
 
-                    x,y = panel.polygon_2D ()
+                    chord, _ = panel.polygon_2D ()
+                    span = np.array ([span_root, span_root, span_tip, span_tip, span_root])
 
-                    x_mm = y * 1000
-                    y_mm = x * 1000
+                    x_mm = span * 1000
+                    y_mm = chord * 1000
 
                     color = QColor ("red").darker(120)
                     fill_color = QColor (color)
@@ -2582,11 +2573,11 @@ class WingSections_Artist (Abstract_Artist_Planform):
     """
 
 
-    def __init__ (self, *args, wingSection_fn=None, show_twist=False,
+    def __init__ (self, *args, wingSection_fn=None, show_twist_dihedral=False,
                   **kwargs):
 
         self._wingSection_fn = wingSection_fn           # current wingSection bound method
-        self._show_twist  = show_twist                  # show twist at wing section
+        self._show_twist_dihedral  = show_twist_dihedral                  # show twist at wing section
 
         super().__init__ (*args, **kwargs)
 
@@ -2608,13 +2599,13 @@ class WingSections_Artist (Abstract_Artist_Planform):
         super().set_show (aBool, refresh=refresh) 
 
     @property
-    def show_twist (self) -> bool:
-        """ returns whether twist is shown at wing section """
-        return self._show_twist
+    def show_twist_dihedral (self) -> bool:
+        """ returns whether twist and dihedral are shown at wing section """
+        return self._show_twist_dihedral
 
-    def set_show_twist (self, aBool : bool, refresh=True):
-        """ set whether twist is shown at wing section """
-        self._show_twist = aBool
+    def set_show_twist_dihedral (self, aBool : bool, refresh=True):
+        """ set whether twist and dihedral are shown at wing section """
+        self._show_twist_dihedral = aBool
         if refresh:
             self.refresh()
 
@@ -2697,10 +2688,10 @@ class WingSections_Artist (Abstract_Artist_Planform):
             QTimer().singleShot (10, self._connect_scene_mouseClick)
 
 
-            msg = "Wing Sections: Click to select, move by position or by chord, shift-click to remove, " + \
-                                   "ctrl-click to add a section"
+            msg = "Wing Sections: Click to select, move by position or by chord,<br>" + \
+                                   "shift-click to remove, ctrl-click to add a section"
             if self.planform.chord_defined_by_sections:
-                msg = msg + ", alt-click to toggle 'defines chord'"
+                msg = msg + ",<br>alt-click to toggle 'defines chord'"
             self.set_help_message (msg)
             
 
@@ -2732,24 +2723,34 @@ class WingSections_Artist (Abstract_Artist_Planform):
     def _plot_section_twist (self, section : WingSection, x, y, color):
         """Plot section twist below the trailing edge, with interpolated values in hint color."""
 
-        if not (self.show_twist and self.wingSections.is_twisted):
+        if not self.show_twist_dihedral:
             return
         if section.is_for_panels:
             return                                                    # skip helper sections
         if self._mode == mode.WING_LEFT and section.is_root:
             return                                                    # skip left side root
 
-        color = color if section.defines_twist else self.COLOR_HINT
-        point_xy  = (x[1], y[1])                                      # point at te - below section
-        anchor    = (0.5, -0.8)                                       # centered below
-        text_fill = pg.mkBrush (0, 0, 0, 100)                         # black, half transparent
-        html = f'<div align="center">Twist<br>{section.twist:.1f}°</div>'
-        p = self._plot_point (point_xy, color=color, size=0, html=html,
-                              textColor=color, textFill=text_fill, anchor=anchor)
+        show_twist    =  self.wingSections.is_twisted and not section.is_root
+        show_dihedral =  self.wingSections.is_dihedral and not (section.is_root and section.dihedral == 0.0)
 
-        # Qt only aligns html lines within a fixed text width
-        label = p.label()
-        label.setTextWidth (label.textItem.document().idealWidth())
+        if show_twist:
+            textColor = color if section.defines_twist else self.COLOR_HINT
+            point_xy  = (x[1], y[1])                                      # point at te - below section
+            anchor    = (0.5, -0.8)                                       # centered below
+            textFill  = pg.mkBrush (0, 0, 0, 100)                         # black, half transparent
+            text      = f'Twist {section.twist:.1f}°'
+            self._plot_point (point_xy, color=color, size=0, text=text,
+                              textColor=textColor, textFill=textFill, anchor=anchor)
+
+        if show_dihedral:
+            textColor = color if section.defines_dihedral else self.COLOR_HINT
+            point_xy  = (x[1], y[1])                                      # point at te - below section
+            anchor    = (0.5, -1.6) if show_twist else (0.5, -0.8)        # centered below
+            textFill  = pg.mkBrush (0, 0, 0, 100)                         # black, half transparent
+            text      = f'Dihedral {section.dihedral:.1f}°'
+            self._plot_point (point_xy, color=color, size=0, text=text,
+                              textColor=textColor, textFill=textFill, anchor=anchor)
+
 
 
     def _section_item_clicked (self, item : pg.PlotDataItem,  ev : MouseClickEvent):
@@ -3844,6 +3845,7 @@ class Wing_Data_Artist (Abstract_Artist_Planform):
         mac_value   = f"{mac:.1f}"
         mac_le      = f"{mac_le:.1f}"
         np_x        = f"{np[1]:.1f}"
+        dihedral    = self.wing.planform.wingSections[0].dihedral
 
         ref_wing : Wing  = self._ref_wing_fn() if callable(self._ref_wing_fn) else None
         if ref_wing is not None:
@@ -3876,8 +3878,12 @@ class Wing_Data_Artist (Abstract_Artist_Planform):
         rows.append (self._table_row ("MAC_LE", mac_le, "mm", ref_mac_le))
         rows.append (self._table_row ("NP_x geometric", np_x, "mm", ref_np_x))
 
+        if dihedral != 0:
+            rows.append (self._table_row ("Root Dihedral", f"{dihedral:.1f}", "°"))
+
         table = '<table cellspacing="4" cellpadding="0">' + "".join(rows) + "</table>"
-        self._plot_text (table, parentPos=(0.0,0.0), itemPos=(0,0), offset=(60,30))
+        offset_y = 40 if not self.wing.is_dihedral else 40                  # below title and subtitle
+        self._plot_text (table, parentPos=(0.0,0.0), itemPos=(0,0), offset=(60,offset_y))
 
 
 

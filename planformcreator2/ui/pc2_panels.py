@@ -13,9 +13,10 @@ import fnmatch
 
 import logging
 
-from PyQt6.QtWidgets        import QMenu, QFileDialog, QMessageBox, QToolButton
-from PyQt6.QtGui            import QDesktopServices, QCursor
-from PyQt6.QtCore           import QUrl, QObject, QProcess, QMetaObject, QTimer
+from PyQt6.QtWidgets        import (QMenu, QFileDialog, QMessageBox, QToolButton, QTabBar,
+                                    QStylePainter, QStyleOptionTab, QStyle)
+from PyQt6.QtGui            import QDesktopServices, QCursor, QColor, QFont, QFontMetrics, QPalette
+from PyQt6.QtCore           import QUrl, QObject, QProcess, QMetaObject, QTimer, Qt, QSize
 
 from airfoileditor.base.widgets         import * 
 from airfoileditor.base.panels          import Edit_Panel, MessageBox, Disabled_Overlay, Tab_Panel
@@ -37,6 +38,97 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+class Tab_Bar_Mini (QTabBar):
+    """
+    Tab bar with left-aligned names and an optional marker dot right after the name.
+    Each tab is sized for its own (bold) name plus marker - so neither name nor tab
+    moves when the marker toggles or the selection changes.
+    """
+
+    _PAD_LEFT   = 8                                     # inset of name within tab
+    _PAD_RIGHT  = 12                                    # space after marker 
+    _MARKER     = "•"
+    _MARKER_GAP = 2                                     # gap between name and marker
+
+    def __init__(self, text_color: str, selected_color: str, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+
+        self._text_color     = QColor(text_color)
+        self._selected_color = QColor(selected_color)
+        self._marked : set[int] = set()
+
+
+    def set_marked (self, index: int, marked: bool):
+        """Show or hide the marker dot of tab index."""
+
+        if marked:
+            self._marked.add(index)
+        else:
+            self._marked.discard(index)
+        self.update()
+
+
+    def _bold_font (self) -> QFont:
+        font = QFont(self.font())
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
+
+    @override
+    def tabSizeHint (self, index: int) -> QSize:
+        """Width fits the (bold) name of this tab plus marker."""
+
+        fm = QFontMetrics(self._bold_font())
+        text_width = fm.horizontalAdvance(self.tabText(index))
+        width = (self._PAD_LEFT + text_width + self._MARKER_GAP +
+                 fm.horizontalAdvance(self._MARKER) + self._PAD_RIGHT)
+        return QSize(width, super().tabSizeHint(index).height())
+
+
+    @override
+    def minimumTabSizeHint (self, index: int) -> QSize:
+        return self.tabSizeHint(index)
+
+
+    @override
+    def paintEvent (self, event):
+        """Draw tab shape by style (stylesheet), then name and marker left-aligned."""
+
+        painter = QStylePainter(self)
+
+        for i in range(self.count()):
+            opt = QStyleOptionTab()
+            self.initStyleOption(opt, i)
+            text = opt.text
+            opt.text = ""
+            painter.drawControl(QStyle.ControlElement.CE_TabBarTab, opt)
+
+            selected = bool(opt.state & QStyle.StateFlag.State_Selected)
+            hovered  = bool(opt.state & QStyle.StateFlag.State_MouseOver)
+            enabled  = bool(opt.state & QStyle.StateFlag.State_Enabled)
+
+            if not enabled:
+                color = self.palette().color(QPalette.ColorGroup.Disabled, QPalette.ColorRole.WindowText)
+            elif selected or hovered:
+                color = self._selected_color
+            else:
+                color = self._text_color
+
+            font = self._bold_font() if selected else self.font()
+            painter.setFont(font)
+            painter.setPen(color)
+
+            rect = opt.rect.adjusted(self._PAD_LEFT, 0, 0, -2)          # -2: underline
+            align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+            painter.drawText(rect, align, text)
+
+            if i in self._marked:
+                rect_marker = rect.adjusted(QFontMetrics(font).horizontalAdvance(text) + self._MARKER_GAP, 0, 0, 0)
+                painter.setPen(self._selected_color if enabled else color)
+                painter.drawText(rect_marker, align, self._MARKER)
+
+
+
 class Tab_Panel_Mini (Tab_Panel):
     """Compact, flat tab panel for data groups within an edit panel."""
 
@@ -50,11 +142,6 @@ class Tab_Panel_Mini (Tab_Panel):
         font.setWeight(size.NORMAL.value[1])
         self.setFont(font)
 
-        tab_bar = self.tabBar()
-        tab_bar.setExpanding(False)
-        tab_bar.setDrawBase(False)
-        tab_bar.setFixedHeight(self._TAB_HEIGHT)
-
         if Widget.light_mode:
             text_color = "#505050"
             selected_color = "#1768B9"
@@ -65,6 +152,13 @@ class Tab_Panel_Mini (Tab_Panel):
             selected_color = "#4AA3F0"
             divider_color = "#505050"
             hover_color = "#3A4650"
+
+        self.setTabBar(Tab_Bar_Mini(text_color, selected_color))
+
+        tab_bar = self.tabBar()
+        tab_bar.setExpanding(False)
+        tab_bar.setDrawBase(False)
+        tab_bar.setFixedHeight(self._TAB_HEIGHT)
 
         self.setStyleSheet(f"""
             QTabWidget::pane {{
@@ -79,10 +173,9 @@ class Tab_Panel_Mini (Tab_Panel):
                 color: {text_color};
                 border: none;
                 border-bottom: 2px solid transparent;
-                min-width: 7ex;
                 min-height: {self._TAB_HEIGHT - 2}px;
                 max-height: {self._TAB_HEIGHT - 2}px;
-                padding: 0 12px;
+                padding: 0;
             }}
             QTabBar::tab:hover {{
                 color: {selected_color};
@@ -94,6 +187,15 @@ class Tab_Panel_Mini (Tab_Panel):
                 border-bottom-color: {selected_color};
             }}
         """)
+
+
+    def set_tab_marked (self, index: int, marked: bool, tool_tip: str):
+        """Show a marker dot right after the tab name without moving the name."""
+
+        tab_bar = self.tabBar()
+        if isinstance(tab_bar, Tab_Bar_Mini):
+            tab_bar.set_marked(index, marked)
+        self.setTabToolTip(index, tool_tip if marked else "")
 
 
 
@@ -751,6 +853,24 @@ class Panel_WingSection (Panel_Planform_Abstract):
                 page = self._data_tabs.widget(index)
                 if isinstance (page, Panel_WingSection):
                     page.refresh_panel (page._isDisabled, reinit_layout=reinit_layout)
+            self._refresh_data_tab_markers()
+
+
+    def _refresh_data_tab_markers (self):
+        """Update mini-tab markers from the current section's defining values."""
+
+        if self._data_tabs is None:
+            return
+
+        self._data_tabs.set_tab_marked(0, self.wingSection.defines_airfoil,
+                                       "Section defines airfoil")
+        self._data_tabs.set_tab_marked(1, self.wingSection.defines_hinge,
+                                       "Section defines the flap hinge line")
+        self._data_tabs.set_tab_marked(2, self.wingSection.defines_twist and not self.wingSection.is_root,
+                                       "Section defines twist")
+        self._data_tabs.set_tab_marked(3, self.wingSection.defines_dihedral and 
+                                       not (self.wingSection.is_root and self.wingSection.dihedral == 0),
+                                       "Section defines dihedral")
 
 
     def _init_layout (self): 
@@ -804,13 +924,15 @@ class Panel_WingSection (Panel_Planform_Abstract):
         l_section.setColumnMinimumWidth (2,5)
         l_section.setColumnMinimumWidth (3,45)
 
-        # 2. column - airfoil, flap and twist data
+        # 2. column - airfoil, flap, twist and dihedral data
         data_tabs = Tab_Panel_Mini()
         data_tabs.add_tab(Panel_WingSection_Airfoil(self._app, self._getter), "Airfoil")
         data_tabs.add_tab(Panel_WingSection_Flap   (self._app, self._getter), "Flap")
         data_tabs.add_tab(Panel_WingSection_Twist  (self._app, self._getter), "Twist")
+        data_tabs.add_tab(Panel_WingSection_Dihedral(self._app, self._getter), "Dihedral")
         data_tabs.setCurrentIndex(0)
         self._data_tabs = data_tabs
+        self._refresh_data_tab_markers()
 
         p_tabs = QWidget()
         l_tabs = QVBoxLayout(p_tabs)
@@ -1150,19 +1272,69 @@ class Panel_WingSection_Twist (Panel_WingSection):
     def _init_layout (self):
 
         l = QGridLayout()
-        CheckBox (l,0,0, text="Section defines twist", colSpan=6,
-                  obj=lambda: self.wingSection, prop=WingSection.defines_twist,
-                  disable=lambda: self.wingSection.is_root_or_tip,
-                  toolTip="If unchecked, twist is interpolated between sections defining twist.\n"
-                          "Root and tip always define twist.")
+        Label (l,0,0, get="Root is the twist reference (0°)", colSpan=4,
+               style=style.COMMENT, hide=lambda: not self.wingSection.is_root)
+        CheckBox (l,0,0, text="Section defines twist", colSpan=4,
+                obj=lambda: self.wingSection, prop=WingSection.defines_twist,
+                disable=lambda: self.wingSection.is_root,
+                hide=lambda: self.wingSection.is_root,
+                toolTip="If unchecked, twist is interpolated between sections defining twist\n"
+                        "and stays constant outboard of the last one. Root always defines twist.")
         FieldF (l,1,0, lab="Twist", width=65, unit="°", step=0.1, dec=1,
                 lim=(-WingSection.MAX_TWIST, WingSection.MAX_TWIST),
                 obj=lambda: self.wingSection, prop=WingSection.twist,
                 disable=lambda: self.wingSection.is_root or not self.wingSection.defines_twist,
+                hide=lambda: self.wingSection.is_root,
                 toolTip="Twist relative to the root section, which is fixed at 0°.")
+        Label  (l,3,0, get="Used for aero analysis - see tab 'Paneling'", 
+                colSpan=4,style=style.COMMENT)
 
         l.setColumnMinimumWidth(0,70)
-        l.setColumnStretch(5,1)
+        l.setColumnStretch(3,1)
+        l.setRowStretch(2,1)
+        return l
+
+
+
+class Panel_WingSection_Dihedral (Panel_WingSection):
+    """ Dihedral data of current wing section - tab page of Panel_WingSection """
+
+    _width  = None
+    _main_margins  = (0, 0, 0, 0)
+    _panel_margins = (0, 4, 0, 0)
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, has_head=False, **kwargs)
+
+
+    @override
+    def _on_widget_changed (self, widget):
+        """ user changed data in widget"""
+        logger.debug (f"{self} {widget} widget changed wingSection slot")
+
+        self.app_model.notify_planform_changed()            # dihedral change affects wing data
+
+
+    def _init_layout (self):
+
+        l = QGridLayout()
+        Label (l,0,0, get="No dihedral at the wing tip", colSpan=4,
+               style=style.COMMENT, hide=lambda: not self.wingSection.is_tip)
+        CheckBox (l,0,0, text="Section defines dihedral", colSpan=4,
+                obj=lambda: self.wingSection, prop=WingSection.defines_dihedral,
+                disable=lambda: self.wingSection.is_root_or_tip,
+                hide=lambda: self.wingSection.is_tip,
+                toolTip="If unchecked, the dihedral of the next defining section inboard is kept.\n"
+                        "The root always defines dihedral.")
+        FieldF (l,1,0, lab="Dihedral", width=65, unit="°", step=0.1, dec=1,
+                lim=(-WingSection.MAX_DIHEDRAL, WingSection.MAX_DIHEDRAL),
+                obj=lambda: self.wingSection, prop=WingSection.dihedral,
+                disable=lambda: not self.wingSection.defines_dihedral,
+                hide=lambda: self.wingSection.is_tip,
+                toolTip="Dihedral angle - positive tips up.")
+
+        l.setColumnMinimumWidth(0,70)
+        l.setColumnStretch(3,1)
         l.setRowStretch(2,1)
         return l
 

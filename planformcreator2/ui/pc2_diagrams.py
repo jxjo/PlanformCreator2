@@ -7,11 +7,11 @@ Diagram (items) for airfoil
 
 """
 
-from cmath import rect
 import logging
 
 from typing                 import override, Callable
 from copy                   import deepcopy
+from PyQt6.QtCore            import Qt
 from PyQt6.QtWidgets        import QFileDialog, QGraphicsLayoutItem
 
 # ---- base modules from airfoileditor  
@@ -33,6 +33,8 @@ from ..model.planform   import Planform
 from ..model.VLM_wing   import VLM_OpPoint, VLM_Var, VLM_Polar_Comparison
 
 from .pc2_artists       import *
+from .pc_diagrams_3d    import Item_VLM_panels_3d
+from .pc2_artists_3d    import VLM_Panels_Artist_3d, WingSections_Artist_3d
 from .pc2_dialogs       import (Dialog_Edit_Image, Dialog_Edit_Paneling, Dialog_Export_Xflr5,
                                 Dialog_Export_Flow5, Dialog_Export_FLZ,
                                 Dialog_Export_Airfoils, Dialog_Export_DXF, show_export_error)
@@ -573,8 +575,8 @@ class Item_VLM_Panels (Item_Abstract):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
 
-        # set margins (inset) of self - there is an extra column for color bar!
-        self.setContentsMargins ( 0,30,10,10)
+        # set margins (inset) of self - an extra column for the Cp color bar is added when shown
+        self.setContentsMargins ( 0,50,10,10)
 
         # connect to app model signals to refresh - new wing is handled in Diagram_Abstract
         self.app_model.sig_paneling_changed.connect     (self.refresh)
@@ -582,17 +584,27 @@ class Item_VLM_Panels (Item_Abstract):
         self.app_model.sig_new_polars.connect           (self.refresh)
 
 
+    @override
     def _on_planform_changed (self):
         """ slot when planform changed - refresh only relevant artists """
     # self listens to paneling changes, so no need to refresh manually
     pass
 
+
     @override
     def plot_title(self, **kwargs):
 
         n_panels = self.wing.vlm_wing.n_panels
-        strategy_name = self.wing.planform_mesh.strategy_name
-        return super().plot_title(subtitle=f"{n_panels} panels - {strategy_name}", **kwargs)
+        subtitle = f"{n_panels} panels - {self.wing.planform_mesh.strategy_name}"
+
+        features = []
+        if self.wing.is_twisted:
+            features.append ("twisted")
+        if self.wing.is_dihedral:
+            features.append ("dihedral")
+        if features:
+            subtitle += "<br>" + ", ".join (features)
+        return super().plot_title(subtitle=subtitle, **kwargs)
     
 
     @override
@@ -606,7 +618,7 @@ class Item_VLM_Panels (Item_Abstract):
                                                  show_legend=True))
         self._add_artist (WingSections_Artist   (self, lambda: self.planform, 
                                                  wingSection_fn=lambda: self.cur_wingSection,
-                                                 show_twist=True,
+                                                 show_twist_dihedral=True,
                                                  show=True, show_legend=True, show_all_sections=True))  
         self._add_artist (Ref_WingSections_Artist (self, lambda: self.ref_planform, show=True,
                                                  show_all_sections=True))
@@ -619,9 +631,6 @@ class Item_VLM_Panels (Item_Abstract):
     @override
     def setup_viewRange (self):
         """ define view range of this plotItem"""
-
-        l : QGraphicsGridLayout = self.layout
-        l.setColumnMinimumWidth ( 3, 50)              # ensure width for color keeps reserved
 
         self.viewBox.autoRange (padding=0.08)
 
@@ -701,55 +710,15 @@ class Item_VLM_Panels (Item_Abstract):
                       get=lambda: self.show_mouse_helper, set=self.set_show_mouse_helper,
                       toolTip="Show interactive mouse helpers for editing the diagram.")
             r += 1
-            CheckBox (l,r,c, text="Wing Sections", 
-                      get=lambda: self.show_wingSections, set=self.set_show_wingSections,
-                      toolTip="Show wing section positions on the paneling diagram.")
-            r += 1
             CheckBox (l,r,c, text="Airfoils", 
                       get=lambda: self.show_airfoils, set=self.set_show_airfoils,
                       toolTip="Show airfoil names at their wing sections.")
-            r += 1
-            CheckBox (l,r,c, 
-                      text=lambda:f"Cp of Panels at alpha {self.app_model.cur_vlm_opPoint.alpha:.1f}°" 
-                                  if self.app_model.cur_vlm_opPoint else 'Cp of Panels', 
-                      get=lambda: self.show_cp_in_panels, set=self.set_show_cp_in_panels,
-                      disable=lambda: not self.app_model.cur_vlm_opPoint or
-                                      self.app_model.cur_vlm_opPoint.has_vlm_error,
-                      toolTip="Show colored Cp values in panels. Disabled if no valid VLM "
-                              "solution is available.")
-            r +=1
-            SpaceR   (l,r, height=10)
-            r +=1
-            Button     (l,r,c, text="Define Paneling", width=100, colSpan=3,
-                        set=self._edit_paneling, toolTip="Define / Edit paneling options")
-            r +=1
-            SpaceR   (l,r, height=10)
             self._section_panel = Edit_Panel (title=self.name, layout=l, auto_height=True,
-                                              switchable  = False,
+                                              switchable  = True,
                                               switched_on = lambda: self.show,  
                                               on_switched = lambda aBool: self.set_show(aBool))
             
         return self._section_panel 
-
-
-    def _edit_paneling (self):
-        """ dialog to edit paneling parameters  """
-
-
-        # show difference between original and paneled planform before dialog
-        panels_artist : VLM_Panels_Artist = self._get_artist(VLM_Panels_Artist)[0]
-        panels_artist.set_show_chord_diff (True)
-
-        dialog = Dialog_Edit_Paneling (self.section_panel, self.wing.planform_mesh,
-                                       parentPos=(0.9,0.2), dialogPos=(0.0,0.2))  
-
-        dialog.sig_paneling_changed.connect (self.app_model.notify_paneling_changed)
-
-        # refresh will be done via signal from app
-
-        dialog.show()   
-
-        panels_artist.set_show_chord_diff (False)
 
 
 
@@ -2006,6 +1975,12 @@ class Item_Wing_Data (Item_Abstract):
 
     show_buttons = False
     show_coords  = False
+
+    @override
+    def plot_title(self, **kwargs):
+
+        subtitle = "without dihedral" if self.wing.is_dihedral else ""
+        return super().plot_title (title=self.name, subtitle=subtitle, **kwargs)
 
     @override
     def setup_viewRange (self):
@@ -3756,15 +3731,51 @@ class Diagram_Paneling (Diagram_Abstract):
     def __init__(self, *args, **kwargs):
 
         self._panel_export       = None                     # export to xflr5 ...
+        self._panel_common       = None                     # common options of the diagrams
 
         super().__init__(*args, **kwargs)
-  
+
+        # common panel shows the current opPoint for Cp
+        self.app_model.sig_vlm_changed.connect      (self._on_vlm_changed)
+        self.app_model.sig_new_polars.connect       (self._on_vlm_changed)
+
+
+    def _on_vlm_changed (self):
+        """Refresh view panel when VLM results changed."""
+        if self.isVisible():
+            self._viewPanel.refresh()
+
+
+    @property
+    def item_panels (self) -> Item_VLM_Panels:
+        """ the 2D paneling item"""
+        return self._get_first_item (Item_VLM_Panels)
+
+
+    def set_show_wingSections (self, aBool : bool):
+        """ show wing sections in 2D and 3D item"""
+        self.item_panels.set_show_wingSections (aBool)
+        self._show_artist (WingSections_Artist_3d, aBool)
+
+
+    def set_show_cp_in_panels (self, aBool : bool):
+        """ show Cp colored panels in 2D and 3D item"""
+        self.item_panels.set_show_cp_in_panels (aBool)
+        for artist in self._get_artist (VLM_Panels_Artist_3d):
+            artist.set_show_cp_in_panels (aBool)
+
 
     def create_diagram_items (self):
         """ create all plot Items and add them to the layout """
 
         i = Item_VLM_Panels     (self, self.app_model, show=True)
-        self._add_item (i, 1, 0)
+        self._add_item (i, 1, 0, columnStretch=3)                  # 60:40 to the 3D item
+
+        try:
+            i = Item_VLM_panels_3d (self, self.app_model, show=True)
+            self._add_item (i, 1, 1, columnStretch=2)
+        except RuntimeError as error:
+            logger.warning (f"3D panel view unavailable: {error}")
 
         # show wingSections where possible (Item_Chord) 
         for artist in self._get_artist (WingSections_Artist): 
@@ -3779,12 +3790,79 @@ class Diagram_Paneling (Diagram_Abstract):
         creates a view panel to the left of at least one diagram item 
         has a section_panel
         """
-        # override to extra position vlm panel 
-        super().create_view_panel ()
 
-        layout : QVBoxLayout = self._viewPanel.layout()
-        layout.addStretch (2)
-        layout.addWidget (self.panel_export)                        # export xflr5 panel 
+        l = QVBoxLayout()
+        l.setContentsMargins (QMargins(0, 0, 0, 0)) 
+
+        # commmon panel 
+        add_section_caption (l, "Common")
+        l.addWidget (self.panel_common, stretch=0)
+
+        # diagrams 
+        add_section_caption (l, "Diagrams")
+
+        for item in self.diagram_items:
+            if item.section_panel is not None: 
+                l.addWidget (item.section_panel, stretch=0)
+
+        l.addStretch   (3)
+        l.addWidget    (self.panel_export, stretch=0)              # export at bottom
+
+        self._viewPanel = Container_Panel (layout=l, width=250)
+
+
+    @property 
+    def panel_common (self) -> Edit_Panel:
+        """ section panel with common options of the diagrams"""
+
+        if self._panel_common is None:
+
+            l = QGridLayout()
+            r,c = 0, 0
+            CheckBox (l,r,c, text="Wing Sections", 
+                      get=lambda: self.item_panels.show_wingSections, 
+                      set=self.set_show_wingSections,
+                      toolTip="Show wing section positions in the paneling diagrams.")
+            r += 1
+            CheckBox (l,r,c, 
+                      text=lambda:f"Cp of Panels at alpha {self.app_model.cur_vlm_opPoint.alpha:.1f}°" 
+                                  if self.app_model.cur_vlm_opPoint else 'Cp of Panels', 
+                      get=lambda: self.item_panels.show_cp_in_panels, 
+                      set=self.set_show_cp_in_panels,
+                      disable=lambda: not self.app_model.cur_vlm_opPoint or
+                                      self.app_model.cur_vlm_opPoint.has_vlm_error,
+                      toolTip="Show colored Cp values in panels. Disabled if no valid VLM "
+                              "solution is available.")
+            r +=1
+            SpaceR   (l,r, height=5, stretch=0)
+            r +=1
+            Button   (l,r,c, text="Define Paneling", width=100, colSpan=3,
+                      set=self.edit_paneling, toolTip="Define / Edit paneling options")
+            l.setColumnStretch (2,5)
+
+            self._panel_common = Edit_Panel (title="Common Options", has_head=False, layout=l, auto_height=True,
+                                             main_margins  = (10, 5, 5, 5),
+                                             switchable=False, switched_on=True)
+        return self._panel_common 
+
+
+    def edit_paneling (self):
+        """ dialog to edit paneling parameters  """
+
+        # show difference between original and paneled planform before dialog
+        panels_artist : VLM_Panels_Artist = self.item_panels._get_artist (VLM_Panels_Artist)[0]
+        panels_artist.set_show_chord_diff (True)
+
+        dialog = Dialog_Edit_Paneling (self.panel_common, self.wing.planform_mesh,
+                                       parentPos=(0.9,0.2), dialogPos=(0.0,0.2))  
+
+        dialog.sig_paneling_changed.connect (self.app_model.notify_paneling_changed)
+
+        # refresh will be done via signal from app
+
+        dialog.show()   
+
+        panels_artist.set_show_chord_diff (False)
 
 
     @property 

@@ -85,6 +85,22 @@ def test_smooth_keeps_valid_helpers_even_if_one_is_redundant (tmp_path):
     _assert_helpers_preserved (wing, snapshots)
 
 
+def test_smooth_adds_panels_when_sections_exceed_requested_count (tmp_path):
+    wing = _wing (tmp_path, "Bow", "smooth", ratio=None, tip=None)
+    strategy = wing.planform_mesh.strategy
+    strategy.set_wy_panels_span (5)
+    for position in (0.1, 0.2, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9):
+        assert wing.planform.wingSections.create_at (position, normed=True) is not None
+    wing.planform.wingSections[3].set_dihedral (15.0)
+
+    stations, _, sections = wing.planform_mesh.create_mesh ()
+
+    assert strategy.wy_panels_span == 5
+    assert len (stations) == len (sections)
+    np.testing.assert_allclose (stations, [section.x for section in sections], atol=1e-6, rtol=0.0)
+    assert np.all (np.diff (stations) > 0.0)
+
+
 @pytest.mark.parametrize ("strategy", ["smooth", "trapezoidal"])
 def test_tip_cut_and_ratio_are_both_satisfied_and_stay_stable (tmp_path, strategy):
     wing = _wing (tmp_path, "F3B_F3F", strategy, ratio=0.4, tip=0.1, diff=0.02)
