@@ -5,15 +5,17 @@ from typing import TYPE_CHECKING, Callable
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor, QFont
+from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
 
 from airfoileditor.base.artist import Artist
 
-from .artist_3d import Artist_3D, gl
-from .pc2_artists import COLOR_BOX, COLOR_EXTRA_SECTION, COLOR_SECTION, VLM_Panels_Artist
+from .artist_3d import SHADER_LIT, Artist_3D, gl
+from .pc2_artists import (COLOR_BOX, COLOR_EXTRA_SECTION, COLOR_SECTION, COLOR_LE, 
+                          random_colors, VLM_Panels_Artist)
 
 if TYPE_CHECKING:
     from ..model.VLM_wing import VLM_OpPoint, VLM_Panel, VLM_Wing
+    from ..model.wing_3d import Wing_3d
 
 
 
@@ -212,6 +214,372 @@ class WingSections_Artist_3d(Artist_3D):
 
 
 
+class Wing_Artist_3d(Artist_3D):
+    """
+    Abstract artist of a Wing_3d - the right half wing or both halves, with the fuselage
+    in between. 3D counterpart of the 2D modes WING_RIGHT and WING_LEFT (Wing.t_plan_to_wing_right).
+    """
+
+    def __init__(self, *args, show_mirrored: bool = False,
+                 fuselage_width_fn: Callable[[], float] | None = None, **kwargs):
+        """
+        Args:
+            show_mirrored: show both wing halves
+            fuselage_width_fn: returns the fuselage width [mm] - the halves are moved apart by it
+        """
+        self._show_mirrored     = bool(show_mirrored)
+        self._fuselage_width_fn = fuselage_width_fn
+        super().__init__(*args, **kwargs)
+
+
+    @property
+    def wing_3d(self) -> Wing_3d:
+        return self.data_object
+
+
+    @property
+    def show_mirrored(self) -> bool:
+        """Whether to show both wing halves."""
+        return self._show_mirrored
+
+
+    def set_show_mirrored(self, value: bool) -> None:
+        """Set whether to show both wing halves."""
+        self._show_mirrored = bool(value)
+        self.refresh()
+
+
+    @property
+    def fuselage_half(self) -> float:
+        """Half of the fuselage width [m]."""
+        return self._fuselage_width_fn() / 2000.0 if self._fuselage_width_fn else 0.0
+
+
+    def _right(self, points: np.ndarray) -> np.ndarray:
+        """Points (..., 3) of Wing_3d moved outboard by the half fuselage - the right wing."""
+        points = np.array(points, dtype=float)
+        points[..., 1] += self.fuselage_half
+        return points
+
+
+    @staticmethod
+    def _left(right_points: np.ndarray) -> np.ndarray:
+        """Points of the right wing mirrored to the left wing."""
+        return right_points * np.array([1.0, -1.0, 1.0])
+
+
+
+class Wing_Surface_Artist_3d(Wing_Artist_3d):
+    """Paint the closed, shaded 3D surface of a Wing_3d."""
+
+    COLOR_SURFACE        = (0.8, 0.8, 0.8, 1.0)         # plain surface
+    COLOR_THICKNESS_LOW  = (0.5, 0.5, 0.5, 1.0)         # thickness colors: on the chord line (LE, TE)
+    COLOR_THICKNESS_HIGH = (0.8, 0.8, 0.8, 1.0)         #    highest point of a profile side
+    COLOR_CONTOUR        = (0.6, 0.6, 0.6, 0.8)         # thin antialiased silhouette edges
+
+    def __init__(self, *args, **kwargs):
+        """Create a surface artist colored by thickness."""
+        self._show_thickness = True
+        super().__init__(*args, **kwargs)
+
+
+    @property
+    def show_thickness(self) -> bool:
+        """Whether the surface is colored by the local profile height."""
+        return self._show_thickness
+
+
+    def set_show_thickness(self, value: bool) -> None:
+        """Set whether the surface is colored by the local profile height."""
+        self._show_thickness = bool(value)
+        self.refresh()
+
+
+    def _plot(self) -> None:
+        wing_3d = self.wing_3d
+        vertices, faces, nodes = self._shading_mesh(wing_3d)
+        vertices = self._right(vertices)
+
+        if self.show_mirrored:                          # left half: mirrored, reversed winding - each half closed
+            faces    = np.vstack((faces, faces[:, ::-1] + len(vertices)))
+            vertices = np.vstack((vertices, self._left(vertices)))
+            nodes    = np.concatenate((nodes, nodes))
+
+        mesh_data = gl.MeshData (vertexes=vertices, faces=faces.astype(np.int32))
+        if self.show_thickness:
+            mesh_data.setVertexColors(self._thickness_colors(wing_3d)[nodes])
+
+        item = gl.GLMeshItem(
+            meshdata=mesh_data,
+            smooth=True,
+            shader=SHADER_LIT,
+            color=self.COLOR_SURFACE,
+            drawEdges=False,
+            glOptions="opaque",
+        )
+        self._add_item(item)
+        self._add_bounds(vertices)
+
+        contour = self._right(self._contour_segments(wing_3d))
+        if self.show_mirrored:
+            contour = np.vstack((contour, self._left(contour)))
+        self._add_item(gl.GLLinePlotItem(pos=contour, mode="lines", color=self.COLOR_CONTOUR,
+                                         width=1.0, antialias=True, glOptions="translucent"))
+
+        self.set_help_message("Drag to rotate, Scroll to zoom, Ctrl-Drag to pan")
+
+
+    @staticmethod
+    def _contour_segments(wing_3d: Wing_3d) -> np.ndarray:
+        """Line segment end points of the silhouette edges - the smooth edge hides the jagged mesh border."""
+
+        grid   = np.stack((wing_3d.x, wing_3d.y, wing_3d.z), axis=-1)
+
+        lines = [wing_3d.le_line(), wing_3d.te_line(),
+                 np.vstack((grid[0], grid[0, :1])), np.vstack((grid[-1], grid[-1, :1]))]
+        return np.concatenate([np.stack((line[:-1], line[1:]), axis=1).reshape(-1, 3) for line in lines])
+
+
+    @staticmethod
+    def _shading_mesh(wing_3d: Wing_3d) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Vertices, faces and the source mesh node of each vertex of the closed half wing for
+        smooth shading - trailing edge and caps get their own vertices. Smooth shading averages
+        the (area weighted) normals of all faces at a vertex, so shared vertices would round
+        the sharp edges at root, tip and trailing edge.
+        """
+        groups      = wing_3d.face_groups
+        parts_nodes = [np.arange(len(wing_3d.vertices))]
+        parts_faces = [wing_3d.faces[groups["surface"]]]
+        n_vertices  = len(wing_3d.vertices)
+
+        for name in ("te", "tip_cap", "root_cap"):
+            used, local_faces = np.unique(wing_3d.faces[groups[name]], return_inverse=True)
+            parts_nodes.append(used)
+            parts_faces.append(local_faces.reshape(-1, 3) + n_vertices)
+            n_vertices += len(used)
+
+        nodes = np.concatenate(parts_nodes)
+        return wing_3d.vertices[nodes], np.vstack(parts_faces), nodes
+
+
+    @classmethod
+    def _thickness_colors(cls, wing_3d: Wing_3d) -> np.ndarray:
+        """
+        RGBA color of each mesh node (n_s * n_p, 4) by its local profile height - from the
+        chord line (LE, TE) to the highest point of its profile side. Independent of twist and dihedral.
+        """
+        height    = np.abs(wing_3d.yn)
+        i_le      = wing_3d.i_le
+        upper_max = height[:, :i_le + 1].max(axis=1, keepdims=True)
+        lower_max = height[:, i_le:].max(axis=1, keepdims=True)
+        side_max  = np.where(np.arange(wing_3d.n_p) <= i_le, upper_max, lower_max)
+
+        fraction  = (height / np.maximum(side_max, 1e-12)).reshape(-1, 1)
+        low, high = np.array(cls.COLOR_THICKNESS_LOW), np.array(cls.COLOR_THICKNESS_HIGH)
+        return (low + fraction * (high - low)).astype(np.float32)
+
+
+
+class Wing_Mesh_Artist_3d(Wing_Artist_3d):
+    """Paint the structured mesh lines of a Wing_3d - station profiles and spanwise lines."""
+
+    def _plot(self) -> None:
+        edges = self._right(self._wireframe_edges(self.wing_3d))
+        if self.show_mirrored:
+            edges = np.vstack((edges, self._left(edges)))
+
+        item = gl.GLLinePlotItem(
+            pos=edges,
+            mode="lines",
+            color=COLOR_BOX.getRgbF(),
+            width=1.0,
+            antialias=True,
+            glOptions="opaque",
+        )
+        self._add_item(item)
+        self._add_bounds(edges)
+
+
+    @staticmethod
+    def _wireframe_edges(wing_3d: Wing_3d) -> np.ndarray:
+        """Line segment end points of the station profiles and the spanwise lines of the half wing."""
+        grid = np.stack ((wing_3d.x, wing_3d.y, wing_3d.z), axis=-1)
+
+        chord_edges = np.stack ((grid[:, :-1], grid[:, 1:]), axis=2).reshape (-1, 2, 3)
+        te_edges    = np.stack ((grid[:, -1], grid[:, 0]), axis=1)
+        span_edges  = np.stack ((grid[:-1], grid[1:]), axis=2).reshape (-1, 2, 3)
+        return np.concatenate ((chord_edges, te_edges, span_edges), axis=0).reshape (-1, 3)
+
+
+
+class Wing_Outline_Artist_3d(Wing_Artist_3d):
+    """Paint leading/trailing edges and profile loops at real wing sections."""
+
+    def _plot(self) -> None:
+
+        wing_3d = self.wing_3d
+        self._add_polyline(wing_3d.le_line(), COLOR_LE, width=2.0)
+        self._add_polyline(wing_3d.te_line(), COLOR_LE, width=2.0)
+
+        # plot colored wing sections
+
+        airfoil_profiles = wing_3d.profile_lines()
+        colors = random_colors (len(airfoil_profiles), h_start=0.4)
+
+        for profile, color in zip(airfoil_profiles, colors):
+            closed_profile = np.vstack ((profile, profile[0]))
+            self._add_polyline(closed_profile, color, width=1.5)
+
+        # plot airfoil names 
+
+        font = QFont()
+        font.setPointSize(Artist.SIZE_NORMAL)
+        sections = wing_3d.sections
+        use_nick = wing_3d.wing.airfoil_use_nick
+        root_chord = wing_3d.stations_chord[0]
+
+        index     = wing_3d.sections_station_index
+        te_points = wing_3d.te_line()[index]
+        te_points[:, 0] += 0.3 * root_chord         # gap behind the trailing edge
+        te_points = self._right(te_points)
+
+        for i, section in enumerate(sections):
+
+            name = section.airfoil_nick_name if use_nick else section.airfoil.name
+
+            label = gl.GLTextItem(pos=tuple(te_points[i]), text=name, color=colors[i], font=font,
+                                  alignment=Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
+            self._add_item(label)
+
+
+    def _add_polyline(self, points: np.ndarray, color, width: float) -> None:
+        """Add a line of the right wing and, if mirrored, of the left wing."""
+        color_rgba = QColor(color).getRgbF()
+        right = self._right(points)
+        lines = [right, self._left(right)] if self.show_mirrored else [right]
+
+        for line in lines:
+            item = gl.GLLinePlotItem(
+                pos=line,
+                mode="line_strip",
+                color=color_rgba,
+                width=width,
+                antialias=True,
+                glOptions=self.overlay_options(),
+            )
+            item.setDepthValue(1)
+            self._add_item(item)
+        self._add_bounds(np.concatenate(lines, axis=0))
+
+
+
+class Wing_Name_Artist_3d(Wing_Artist_3d):
+    """Paint the wing name as a flat decal above the upper surface close to the trailing edge of the right wing."""
+
+    TEXT_COLOR = COLOR_SECTION.darker(140)
+    HEIGHT     = 0.20                                   # text height relative to local chord
+    SPAN_END   = 0.02                                   # right (outboard) end of text, relative to half span from root
+    TE_GAP     = 0.04                                   # bottom of text to trailing edge, relative to local chord
+    LIFT       = 0.004                                  # above the surface, relative to local chord
+    IMAGE_PX   = 128                                    # text image height
+
+
+    def __init__(self, *args, name_fn: Callable[[], str], **kwargs):
+        """
+        Args:
+            name_fn: returns the text to print
+        """
+        self._name_fn = name_fn
+        super().__init__(*args, **kwargs)
+
+
+    def _text_image(self, text: str) -> np.ndarray:
+        """RGBA image (h, w, 4) of text - dark on transparent."""
+        font = QFont()
+        font.setPixelSize(int(self.IMAGE_PX * 0.8))
+        font.setBold(True)
+        width  = QFontMetrics(font).horizontalAdvance(text) + self.IMAGE_PX // 4
+        image  = QImage(width, self.IMAGE_PX, QImage.Format.Format_RGBA8888)
+        image.fill(Qt.GlobalColor.transparent)
+
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        painter.setFont(font)
+        painter.setPen(self.TEXT_COLOR)
+        painter.drawText(image.rect(), Qt.AlignmentFlag.AlignCenter, text)
+        painter.end()
+
+        pointer = image.constBits()
+        pointer.setsize(image.sizeInBytes())
+        rows = np.frombuffer(pointer, dtype=np.uint8).reshape(self.IMAGE_PX, image.bytesPerLine() // 4, 4)
+        return rows[:, :width].copy()
+
+
+    def _plot(self) -> None:
+        text = self._name_fn()
+        if not text:
+            return
+
+        wing_3d   = self.wing_3d
+        s         = wing_3d.stations_s
+        half_span = s[-1]
+        i_c       = int(np.argmin(np.abs(s - self.SPAN_END * half_span)))
+        s_end     = s[i_c]
+        chord     = wing_3d.stations_chord[i_c]
+
+        rows    = self._text_image(text)
+        px_h, px_w = rows.shape[:2]
+        height  = self.HEIGHT * chord
+        width   = height * px_w / px_h
+        if width > half_span - s_end:                   # long names: must stay on the wing
+            width  = half_span - s_end
+            height = width * px_h / px_w
+        scale = height / px_h
+
+        # decal plane through the upper surface at the footprint corners - follows dihedral, twist, sweep
+        upper    = slice(0, wing_3d.i_le + 1)
+        i_b      = int(np.argmin(np.abs(s - (s_end + width))))
+        xn_low   = 1.0 - self.TE_GAP
+        xn_high  = xn_low - height / chord
+
+        def surface_point(i: int, xn_pos: float) -> np.ndarray:
+            j = int(np.argmin(np.abs(wing_3d.xn[i, upper] - xn_pos)))
+            return np.array([wing_3d.x[i, j], wing_3d.y[i, j], wing_3d.z[i, j]])
+
+        p_low_a, p_high_a = surface_point(i_c, xn_low), surface_point(i_c, xn_high)
+        p_low_b           = surface_point(i_b, xn_low)
+
+        u_axis = p_low_b - p_low_a                      # text direction - along span
+        u_axis /= np.linalg.norm(u_axis)
+        normal = np.cross(u_axis, p_high_a - p_low_a)   # up, as the text top points to the leading edge
+        normal /= np.linalg.norm(normal)
+        v_axis = np.cross(normal, u_axis)
+
+        # lift the plane above all surface points of the footprint
+        in_span = (s >= s_end) & (s <= s_end + width)
+        in_chord = (wing_3d.xn[:, upper] <= xn_low + 0.02) & (wing_3d.xn[:, upper] >= xn_high - 0.02)
+        mask    = in_span[:, None] & in_chord
+        points  = np.column_stack((wing_3d.x[:, upper][mask], wing_3d.y[:, upper][mask], wing_3d.z[:, upper][mask]))
+        center  = (p_low_a + p_low_b) / 2 + v_axis * height / 2
+        center  = center + normal * (np.max((points - center) @ normal) + self.LIFT * chord)
+
+        # decal image: local x along u_axis, local y along v_axis (text top), origin at bottom left
+        origin = self._right(center - scale * (px_w / 2 * u_axis + px_h / 2 * v_axis))
+        matrix = pg.Transform3D(*(np.column_stack((scale * u_axis, scale * v_axis, normal, origin))).ravel(),
+                                0.0, 0.0, 0.0, 1.0)
+
+        data = np.ascontiguousarray(rows[::-1].transpose(1, 0, 2))      # (x, y, rgba), y upwards
+        item = gl.GLImageItem(data, smooth=True)
+        item.setTransform(matrix)
+        item.setDepthValue(1)
+        self._add_item(item)
+
+        corners = self._right(np.array([center - u_axis * width / 2, center + u_axis * width / 2]))
+        self._add_bounds(corners)
+
+
+
 class FlowArrow_Artist_3d(Artist_3D):
     """Paint a flat outlined arrow in front of the root leading edge showing the flow direction - labeled with alpha if there is an opPoint."""
 
@@ -231,7 +599,8 @@ class FlowArrow_Artist_3d(Artist_3D):
 
 
     @property
-    def vlm_wing(self) -> VLM_Wing:
+    def chord(self) -> float:
+        """Root chord [m] - the data object."""
         return self.data_object
 
 
@@ -239,12 +608,11 @@ class FlowArrow_Artist_3d(Artist_3D):
         opPoint = self._opPoint_fn() if self._opPoint_fn else None
         has_opPoint = is_valid_opPoint(opPoint)
 
-        x, y, z = self.vlm_wing.chord_points_3d(self.vlm_wing.stations_y[:1], self.vlm_wing.stations_x[:1])
-        chord   = x[0, -1] - x[0, 0]
+        chord   = self.chord
         length  = self.LENGTH * chord
         alpha   = np.radians(opPoint.alpha if has_opPoint else 0.0)
         flow    = np.array([np.cos(alpha), 0.0, np.sin(alpha)])             # flow direction in the wing system
-        tip     = np.array([x[0, 0], y[0, 0], z[0, 0]]) - self.GAP * chord * flow   # ahead of root leading edge
+        tip     = -self.GAP * chord * flow                                  # ahead of root leading edge (origin)
 
         # flat ribbon spanned by the flow direction and the span axis: u along the flow, v spanwise
         u, v    = self._arrow_outline(length, chord)

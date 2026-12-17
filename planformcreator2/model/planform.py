@@ -1875,6 +1875,49 @@ class WingSections (list [WingSection]):
         return dihedral
 
 
+    def span_to_yz_3d (self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Map master-planform span positions x [mm] to physical y and z coordinates [mm]."""
+
+        breaks, angles = self._dihedral_segments (x)
+
+        # accumulate the segments from the root to keep the wing continuous
+        lengths  = np.diff (breaks)
+        y_breaks = np.concatenate (([0.0], np.cumsum (lengths * np.cos (angles))))
+        z_breaks = np.concatenate (([0.0], np.cumsum (lengths * np.sin (angles))))
+
+        return np.interp (x, breaks, y_breaks), np.interp (x, breaks, z_breaks)
+
+
+    def dihedral_gamma_at (self, x: np.ndarray) -> np.ndarray:
+        """Local dihedral angle [rad] at span positions x [mm] - the bisector at a break, 0 at the root."""
+
+        breaks, angles = self._dihedral_segments (x)
+
+        x       = np.asarray (x, dtype=float)
+        i_seg   = np.clip (np.searchsorted (breaks, x, side="right") - 1, 0, len (angles) - 1)
+        gamma   = angles[i_seg]
+
+        # root is the break to the mirrored left wing - its bisector is 0
+        gamma   = np.where (x == breaks[0], 0.0, gamma)
+        for i in range (1, len (breaks) - 1):
+            gamma = np.where (np.abs (x - breaks[i]) < 1e-6, (angles[i - 1] + angles[i]) / 2.0, gamma)
+        return gamma
+
+
+    def _dihedral_segments (self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Break positions [mm] and outboard dihedral angles [rad] - after checking x is within the wing."""
+
+        # each defining section sets the angle of the segment outboard of it
+        sections = [section for section in self if section.defines_dihedral or section.is_tip]
+        breaks   = np.array ([section.x for section in sections], dtype=float)
+        angles   = np.radians ([section.dihedral for section in sections[:-1]])
+
+        x = np.asarray (x, dtype=float)
+        if np.any (~np.isfinite (x)) or np.any (x < breaks[0]) or np.any (x > breaks[-1]):
+            raise ValueError ("Span positions must be finite and within the wing")
+        return breaks, angles
+
+
     def _as_list_of_dict (self) -> list[dict]:
         """ returns a data dict with the parameters of self"""
 

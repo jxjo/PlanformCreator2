@@ -8,13 +8,72 @@ from PyQt6.QtCore import QObject, pyqtSignal
 try:                                                    # PyOpenGL may be missing - app runs without 3D view
     from OpenGL import GL
     from pyqtgraph import opengl as gl
+    from pyqtgraph.opengl import shaders
 except ImportError:
-    GL = gl = None
+    GL = gl = shaders = None
 
 if TYPE_CHECKING:
     from pyqtgraph.opengl import GLViewWidget
     from pyqtgraph.opengl.GLGraphicsItem import GLGraphicsItem
     from .diagram_3d import Diagram_Item_3D
+
+
+SHADER_LIT       = "pc2Lit"                             # shader name for GLMeshItem(shader=...)
+LIGHT_KEY        = (-1.0, 0.0, 0.5)                     # key light in world coordinates: from upstream (-x), grazing ~8°
+LIGHT_KEY_SHARE  = 1.2                                  # share of the key light - high, as grazing light is weak
+LIGHT_HEAD_SHARE = 0.3                                  # share of the head light from the camera
+LIGHT_AMBIENT    = 0.2                                  # share of ambient light
+
+
+def _register_lit_shader () -> None:
+    """
+    Register a shader with a key light fixed to the model and a weak head light.
+
+    The key light comes from upstream and low above, so the front part of a wing is light and
+    the rear part dark - this shows the airfoil curvature. It is in world coordinates, so it
+    doesn't move with the camera. The head light comes from the camera and keeps the
+    lower side and the caps visible. (pyqtgraph's 'shaded' is lit from behind the object.)
+    """
+    shaders.ShaderProgram (SHADER_LIT, [
+        shaders.VertexShader ("""
+            uniform mat4 u_mvp;
+            uniform mat3 u_normal;
+            attribute vec4 a_position;
+            attribute vec3 a_normal;
+            attribute vec4 a_color;
+            varying vec4 v_color;
+            varying vec3 v_normal_world;
+            varying vec3 v_normal_eye;
+            void main() {
+                v_normal_world = normalize(a_normal);
+                v_normal_eye = normalize(u_normal * a_normal);
+                v_color = a_color;
+                gl_Position = u_mvp * a_position;
+            }
+        """),
+        shaders.FragmentShader ("""
+            #ifdef GL_ES
+            precision mediump float;
+            #endif
+            uniform float u_light_key[3];
+            uniform float u_shares[3];
+            varying vec4 v_color;
+            varying vec3 v_normal_world;
+            varying vec3 v_normal_eye;
+            void main() {
+                vec3 key  = normalize(vec3(u_light_key[0], u_light_key[1], u_light_key[2]));
+                float k   = max(dot(normalize(v_normal_world), key), 0.0);
+                float h   = max(normalize(v_normal_eye).z, 0.0);
+                vec3 rgb  = v_color.rgb * (u_shares[0] * k + u_shares[1] * h + u_shares[2]);
+                gl_FragColor = vec4(rgb, v_color.a);
+            }
+        """),
+    ], uniforms={"u_light_key": list (LIGHT_KEY),
+                 "u_shares"   : [LIGHT_KEY_SHARE, LIGHT_HEAD_SHARE, LIGHT_AMBIENT]})
+
+
+if shaders is not None:
+    _register_lit_shader ()
 
 
 
@@ -64,6 +123,12 @@ class Artist_3D(QObject):
             self.refresh()
         elif not self._show:
             self.clear()
+            self.set_help_message(None)
+
+
+    def set_help_message(self, message: str | None) -> None:
+        """Set a user help message - shown by the diagram item; None removes it."""
+        self.sig_help_message.emit(self, message)
 
 
     @property

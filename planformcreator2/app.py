@@ -27,7 +27,7 @@ import sys
 import argparse
 import logging
 
-from PyQt6.QtCore           import QMargins, Qt
+from PyQt6.QtCore           import QMargins, Qt, QTimer
 from PyQt6.QtWidgets        import QApplication, QMainWindow, QWidget 
 from PyQt6.QtWidgets        import QGridLayout
 from PyQt6.QtGui            import QCloseEvent, QGuiApplication, QIcon
@@ -37,7 +37,7 @@ from PyQt6.QtGui            import QCloseEvent, QGuiApplication, QIcon
 from airfoileditor.resources            import get_resources_root as ae_get_resources_root
 from airfoileditor.base.common_utils    import * 
 from airfoileditor.base.widgets         import Icon, Widget
-from airfoileditor.base.panels          import Tab_Panel, Win_Util
+from airfoileditor.base.panels          import Tab_Panel, Win_Util, MessageBox
 from airfoileditor.base.app_utils       import Settings, check_or_get_initial_file, Run_Checker, Update_Checker
 
 # --- PC2 modules ---------------
@@ -55,6 +55,7 @@ from .app_modes              import Modes_Manager, Mode_Modify
 
 from .ui.pc2_diagrams        import (Diagram_Wing, Diagram_Planform, Diagram_Airfoils, Diagram_Making_Of,
                                     Diagram_Paneling, Diagram_Aero_Analysis, Diagram_Abstract)
+from .ui.diagram_3d          import Diagram_Item_3D
 
 
 logger = logging.getLogger(__name__)
@@ -121,6 +122,8 @@ class Main (QMainWindow):
         # main window style - dark or light mode
 
         logger.info (f"Initialize UI")
+
+        Diagram_Item_3D.check_ready ()                                      # before diagrams are built - 3D items are skipped if not ready
  
         ae_resources_root = ae_get_resources_root()
         self._set_win_style (str(ae_resources_root) if ae_resources_root else None, 'PC2.ico')
@@ -168,6 +171,10 @@ class Main (QMainWindow):
         # --- Enter event loop ---------------
 
         logger.info (f"{modes_manager.current_mode} ready")
+
+        if not Diagram_Item_3D.ready:                                       # tell the user when the window is shown
+            QTimer.singleShot (0, lambda: MessageBox.info (self, "3D view not available",
+                               f"The 3D views are disabled.<br><br>{Diagram_Item_3D.ready_msg}", min_width=350))
 
 
 

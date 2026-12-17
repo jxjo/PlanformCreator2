@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PyQt6.QtCore import QEvent, QObject
-from PyQt6.QtGui import QColor, QVector3D
+from PyQt6.QtGui import QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QVector3D
 from PyQt6.QtWidgets import QGraphicsItem, QWidget
 
 from airfoileditor.base.artist import Artist, Text_Button
@@ -21,6 +21,41 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+FOV_NEAR_CLIP = 60                                      # fov [deg] having pyqtgraph's near clip of 0.1% distance
+
+
+if gl is not None:
+
+    class GL_View(gl.GLViewWidget):
+        """
+        GLViewWidget with a near clip plane growing for small fields of view.
+
+        pyqtgraph puts the near clip at 0.1% of the camera distance. For a (near) orthographic
+        view the camera is far away, so the depth resolution gets too coarse for a thin wing -
+        the lower surface shines through the upper one. Depth resolution scales with the near clip.
+        """
+
+        def projectionMatrix(self, region, viewport):
+            x0, y0, w, h = viewport
+            dist = self.opts['distance']
+            fov  = self.opts['fov']
+
+            near = dist * 0.001 * max(1.0, FOV_NEAR_CLIP / fov)    # 1° fov: 6% of distance - data is far away
+            far  = dist * 1000.0
+
+            r = near * math.tan(0.5 * math.radians(fov))
+            t = r * h / w
+
+            left   = r * ((region[0] - x0) * (2.0 / w) - 1)
+            right  = r * ((region[0] + region[2] - x0) * (2.0 / w) - 1)
+            bottom = t * ((region[1] - y0) * (2.0 / h) - 1)
+            top    = t * ((region[1] + region[3] - y0) * (2.0 / h) - 1)
+
+            tr = QMatrix4x4()
+            tr.frustum(left, right, bottom, top, near, far)
+            return tr
+
+
 
 class Diagram_Item_3D(Diagram_Item):
     """
@@ -30,17 +65,63 @@ class Diagram_Item_3D(Diagram_Item):
     Self defines the view (camera, axis, grid) - its artists paint into it.
     """
 
-    min_width   = 320
-    min_height  = 240
-
     show_coords = False                                 # no 2D mouse coordinates in 3D
 
     elevation   = 25                                    # initial camera elevation in degrees
     azimuth     = -45                                   # initial camera azimuth in degrees
-    fit_factor  = 1.15                                  # margin around the data in the view
+    fit_factor  = 1.1                                   # margin around the data in the view
     fov         = 60                                    # field of view in degrees - perspective
     fov_ortho   = 1                                     # field of view for (near) orthographic views
+    initial_view : tuple[float, float, float] | None = None   # (elevation, azimuth, fov) of the first fit - None: as above
     grid_min_elevation = 3                              # hide grid below - it would be a line
+
+    ready       : bool | None = None                    # 3D via OpenGL is usable - None until check_ready was called
+    ready_msg   : str = "3D availability not checked"   # reason if not ready
+    GL_MIN_VERSION = (2, 1)                             # shaders of the 3D view need GLSL 1.20
+
+
+    @classmethod
+    def check_ready(cls) -> bool:
+        """
+        Check once if 3D via OpenGL is usable - needs a QApplication. The result is in
+        'ready' and 'ready_msg'.
+        """
+        if cls.ready is None:
+            cls.ready, cls.ready_msg = cls._probe_opengl()
+            if not cls.ready:
+                logger.warning(f"3D view not available: {cls.ready_msg}")
+        return cls.ready
+
+
+    @classmethod
+    def _probe_opengl(cls) -> tuple[bool, str]:
+        """Try to create and activate an OpenGL context - returns (ready, message)."""
+        if gl is None:
+            return False, "PyOpenGL or pyqtgraph.opengl is not installed."
+
+        try:
+            context = QOpenGLContext()
+            if not context.create() or not context.isValid():
+                return False, "No OpenGL context could be created - check the graphics driver."
+
+            surface = QOffscreenSurface()
+            surface.setFormat(context.format())
+            surface.create()
+            if not surface.isValid() or not context.makeCurrent(surface):
+                return False, "The OpenGL context could not be activated - check the graphics driver."
+
+            try:
+                version = context.format().version()
+                if not context.isOpenGLES() and tuple(version) < cls.GL_MIN_VERSION:
+                    return False, (f"OpenGL {version[0]}.{version[1]} is too old - "
+                                   f"at least {cls.GL_MIN_VERSION[0]}.{cls.GL_MIN_VERSION[1]} is needed.")
+            finally:
+                context.doneCurrent()
+
+        except (RuntimeError, AttributeError, TypeError) as error:
+            return False, f"OpenGL check failed: {error}"
+
+        return True, ""
 
 
     def __init__(self, parent=None, dataObject=None, **kwargs):
@@ -52,11 +133,15 @@ class Diagram_Item_3D(Diagram_Item):
         self._grid_item    = None
         self._view_buttons : list[Text_Button] = []
         self._gl_hovered   = False                      # mouse is over the GL view
-        self._refit_args   = None                       # view args to fit again when the GL view gets its size
+        self._refit_args   = None                       # view args of the last automatic fit - None if user moved the camera
+        self._fit_size     = None                       # GL view size of the last automatic fit
+        self._initial_view_pending = self.initial_view is not None
+        self._show_grid    = True
+        self._show_axis    = True
 
         super().__init__(parent, dataObject, **kwargs)
 
-        self.setContentsMargins(0, 80, 0, 25)           # title and two-line subtitle above and buttons below the GL view
+        self.setContentsMargins(0, 70, 0, 30)           # title and two-line subtitle above and buttons below the GL view
         self.viewBox.setMouseEnabled(False, False)
         self.updateButtons()
 
@@ -65,12 +150,12 @@ class Diagram_Item_3D(Diagram_Item):
         self.geometryChanged.connect(self._sync_gl_view)
 
 
-    @staticmethod
-    def _create_gl_view(parent: QWidget | None) -> GLViewWidget:
-        if gl is None:
-            raise RuntimeError("The 3D view requires PyOpenGL; install the PyOpenGL package.")
+    @classmethod
+    def _create_gl_view(cls, parent: QWidget | None) -> GLViewWidget:
+        if not Diagram_Item_3D.check_ready():
+            raise RuntimeError(f"The 3D view is not available: {Diagram_Item_3D.ready_msg}")
 
-        return gl.GLViewWidget(parent=parent)
+        return GL_View(parent=parent)
 
 
     # --- GL view placement ---------------------------------------------------
@@ -87,14 +172,18 @@ class Diagram_Item_3D(Diagram_Item):
             self.gl_view.setGeometry(rect)
         self.gl_view.setVisible(visible)
 
-        if visible and self._refit_args is not None:   # first fit was made without the real size
-            args, self._refit_args = self._refit_args, None
-            self.setup_viewRange(*args)
+        if visible and self._refit_args is not None and self._fit_size != self._gl_size():
+            self.setup_viewRange(*self._refit_args)     # fit was made for another size - e.g. while hidden
 
 
     def setVisible(self, visible: bool) -> None:
         super().setVisible(visible)
         self._sync_gl_view()
+
+
+    def _gl_size(self) -> tuple[int, int]:
+        """Current size of the GL view in pixels."""
+        return (self.gl_view.width(), self.gl_view.height())
 
 
     def itemChange(self, change, value):
@@ -113,6 +202,16 @@ class Diagram_Item_3D(Diagram_Item):
 
     # --- artists and view ---------------------------------------------------
 
+    @property
+    def show_axis(self) -> bool:
+        """Whether the GL axis is shown."""
+        return self._show_axis
+
+    @property
+    def show_grid(self) -> bool:
+        """Whether the GL grid is shown."""
+        return self._show_grid  
+
 
     @property
     def data_bounds(self) -> np.ndarray | None:
@@ -128,18 +227,21 @@ class Diagram_Item_3D(Diagram_Item):
 
     def setup_axis(self) -> None:
         """Setup GL axis and grid - the 2D axes of the PlotItem are hidden."""
+
         self.hideAxis('left')
         self.hideAxis('bottom')
 
-        self._grid_item = gl.GLGridItem()
-        self._grid_item.setColor((255, 255, 255, 40))
-        self.gl_view.addItem(self._grid_item)
+        if self.show_grid:
+            self._grid_item = gl.GLGridItem()
+            self._grid_item.setColor((255, 255, 255, 60))
+            self.gl_view.addItem(self._grid_item)
 
         # no depth test and drawn before the data - no z-fighting with root chord and leading edge
-        self._axis_item = gl.GLAxisItem(glOptions={GL.GL_DEPTH_TEST: False, GL.GL_BLEND: True,
-                                                   'glBlendFunc': (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)})
-        self._axis_item.setDepthValue(-1)
-        self.gl_view.addItem(self._axis_item)
+        if self.show_axis:
+            self._axis_item = gl.GLAxisItem(glOptions={GL.GL_DEPTH_TEST: False, GL.GL_BLEND: True,
+                                                       'glBlendFunc': (GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)})
+            self._axis_item.setDepthValue(-1)
+            self.gl_view.addItem(self._axis_item)
 
 
     def setup_viewRange(self, elevation: float | None = None, azimuth: float | None = None,
@@ -149,12 +251,18 @@ class Diagram_Item_3D(Diagram_Item):
         if bounds is None:
             return
 
+        if self._initial_view_pending and elevation is None and azimuth is None and fov is None:
+            self._initial_view_pending = False
+            elevation, azimuth, fov = self.initial_view
+
         fov    = self.fov if fov is None else fov
         center = (bounds[0] + bounds[1]) / 2.0
         elevation = self.elevation if elevation is None else elevation
         azimuth   = self.azimuth if azimuth is None else azimuth
 
-        self._refit_args = None if self.gl_view.isVisible() else (elevation, azimuth, fov)
+        # keep the fit until the user moves the camera - refit if the GL view gets another size
+        self._refit_args = (elevation, azimuth, fov)
+        self._fit_size   = self._gl_size() if self.gl_view.isVisible() else None
 
         self.gl_view.opts["fov"] = fov
         self.gl_view.setCameraPosition(pos=QVector3D(*(float(c) for c in center)),
@@ -230,7 +338,7 @@ class Diagram_Item_3D(Diagram_Item):
         buttons = [("Fit",   "Fit view to show all data",              self.fit_view),
                    ("Iso",   "Reset to initial view",                  self.setup_viewRange),
                    ("Top",   "View from top",                          lambda: self.setup_viewRange(elevation=90, azimuth=0, fov=self.fov_ortho)),
-                   ("Back",  "View from behind in flight direction",   lambda: self.setup_viewRange(elevation=0, azimuth=0, fov=self.fov_ortho))]
+                   ("Back",  "View from behind in flight direction",   lambda: self.setup_viewRange(elevation=0,  azimuth=0, fov=self.fov_ortho))]
 
         x = 5
         for text, tip, slot in buttons:
@@ -258,6 +366,8 @@ class Diagram_Item_3D(Diagram_Item):
             if event_type in (QEvent.Type.Enter, QEvent.Type.Leave):
                 self._gl_hovered = event_type == QEvent.Type.Enter
                 self.updateButtons()
+            elif event_type in (QEvent.Type.MouseButtonPress, QEvent.Type.Wheel):
+                self._refit_args = None                 # user moves the camera - keep it on resize
             elif event_type in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonRelease):
                 # filter runs before the camera update - release catches the final angle
                 self._update_grid_visibility()

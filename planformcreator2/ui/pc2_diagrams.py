@@ -33,7 +33,7 @@ from ..model.planform   import Planform
 from ..model.VLM_wing   import VLM_OpPoint, VLM_Var, VLM_Polar_Comparison
 
 from .pc2_artists       import *
-from .pc_diagrams_3d    import Item_VLM_panels_3d
+from .pc_diagrams_3d    import Item_VLM_panels_3d, Item_Wing_3d
 from .pc2_artists_3d    import VLM_Panels_Artist_3d, WingSections_Artist_3d
 from .pc2_dialogs       import (Dialog_Edit_Image, Dialog_Edit_Paneling, Dialog_Export_Xflr5,
                                 Dialog_Export_Flow5, Dialog_Export_FLZ,
@@ -1694,13 +1694,14 @@ class Item_Wing (Item_Abstract):
     Diagram (Plot) Item for a complete Wing
     """
 
-    name = "Wing"                                          # used for link and section header 
+    name = "Wing 2D"                                           
 
     def __init__(self, *args, **kwargs):
 
         self._show_full_wing = True
 
         super().__init__(*args, **kwargs)
+
         self.app_model.sig_wing_meta_changed.connect (self.plot_title)
 
 
@@ -1709,8 +1710,8 @@ class Item_Wing (Item_Abstract):
 
         title = f'<span style="font-size: 18pt; color: whitesmoke">{self.wing.name}</span>'
         description = self.wing.description.replace ("\n", "<br/>")      # textItem needs <br>
-        powered = f"<span style='font-size: 8pt; color: #606060'>Created with PC2</span>"
-        description = f"{description}{"<br/>" if description else ""}{powered}"
+        # powered = f"<span style='font-size: 8pt; color: #606060'>Created with PC2</span>"
+        description = f"{description}{"<br/>" if description else ""}" # {powered}"
 
         return super().plot_title (title=title, subtitle = description, **kwargs)
 
@@ -1727,7 +1728,8 @@ class Item_Wing (Item_Abstract):
         self._add_artist (Flaps_Artist          (self, lambda: self.planform, mode=mode.WING_RIGHT, show=True))
         self._add_artist (WingSections_Artist   (self, lambda: self.planform, mode=mode.WING_RIGHT, show=False))
         self._add_artist (Airfoil_Name_Artist   (self, lambda: self.planform, mode=mode.WING_RIGHT, show=False))
-        self._add_artist (Neutral_Point_Artist  (self, lambda: self.planform, mode=mode.WING_RIGHT, show=False))
+        self._add_artist (Neutral_Point_Artist  (self, lambda: self.planform, mode=mode.WING_RIGHT, show=False,
+                                                 centered=self.show_full_wing))
 
         if self.show_full_wing:
             self._add_artist (Planform_Artist       (self, lambda: self.planform, mode=mode.WING_LEFT, as_contour=True))
@@ -1758,9 +1760,23 @@ class Item_Wing (Item_Abstract):
     @property
     def show_full_wing (self) -> bool:
         return self._show_full_wing
+
+
+    @override
+    def _settings (self) -> dict:
+        """ no settings - show is controlled by Diagram_Wing (2D or 3D) """
+        return {}
+
+
+    @override
+    def _set_settings (self, aDict : dict):
+        """ ignore a saved show state - show is controlled by Diagram_Wing (2D or 3D) """
+        pass
+
     
     def set_show_full_wing (self, aBool : bool):
         self._show_full_wing = aBool
+        show_np = self.show_np
 
         # switch off existing artists
         for artist in self._artists:
@@ -1774,6 +1790,7 @@ class Item_Wing (Item_Abstract):
             except TypeError:
                 pass
         self.setup_artists()
+        self.set_show_np (show_np)                                  # NP is recreated - centered or not
         self.refresh()
 
 
@@ -1812,7 +1829,8 @@ class Item_Wing (Item_Abstract):
     def set_show_airfoils (self, aBool : bool): 
         self.airfoil_name_artist.set_show (aBool)
         self.setup_viewRange()                                      # ensure airfoil names fit in current view 
-        self.section_panel.refresh()                                # enable nick checkbox 
+        if self._section_panel is not None:                         # lazy - not created if only panel_wing is used
+            self.section_panel.refresh()                            # enable nick checkbox 
 
 
     @property
@@ -1830,10 +1848,6 @@ class Item_Wing (Item_Abstract):
         if self._section_panel is None:    
             l = QGridLayout()
             r,c = 0, 0 
-            CheckBox (l,r,c, text="Full Wing", colSpan=2, 
-                        get=lambda: self.show_full_wing, set=self.set_show_full_wing,
-                        toolTip="Show both wing halves instead of only the right half.")
-            r += 1
             CheckBox (l,r,c, text="Reference Line", colSpan=2, 
                         get=lambda: self.show_ref_line,
                         set=self.set_show_ref_line,
@@ -1862,7 +1876,7 @@ class Item_Wing (Item_Abstract):
             self._section_panel = Edit_Panel (layout=l, auto_height=True, 
                                               has_head    = True,
                                               title       = self.name,
-                                              switchable  = False,
+                                              switchable  = True,               # Diagram_Wing switches 3D off/on
                                               switched_on = lambda: self.show,  
                                               on_switched = lambda aBool: self.set_show(aBool))
 
@@ -1899,7 +1913,8 @@ class Item_Wing_Airfoils (Item_Abstract):
     def setup_artists (self):
         """ create and setup the artists of self"""
 
-        self._add_artist (Airfoil_Artist    (self, lambda: self.planform, show_legend=True))
+        self._add_artist (Airfoil_Artist    (self, lambda: self.planform, show_legend=True,
+                                             real_size = True))
 
 
     @override
@@ -1924,9 +1939,12 @@ class Item_Wing_Airfoils (Item_Abstract):
     @property
     def real_size (self) -> bool:
         return self.airfoil_artist.real_size
+    
     def set_real_size (self, aBool : bool):
         self.airfoil_artist.set_real_size (aBool)
-        self.refresh_diagram(also_viewRange=True)
+        self._viewRange_set = False                                 # only own view range - not the 3D camera
+        self.refresh_diagram(also_viewRange=False)
+
 
     @property
     def airfoil_use_nick (self) -> bool:
@@ -1934,7 +1952,7 @@ class Item_Wing_Airfoils (Item_Abstract):
 
     def set_airfoil_use_nick (self, aBool : bool):
         self.wing.set_airfoil_use_nick (aBool)
-        self.refresh_diagram()
+        self.refresh_diagram(also_viewRange=False)
 
     @property
     def section_panel (self) -> Edit_Panel:
@@ -2005,6 +2023,8 @@ class Item_Wing_Data (Item_Abstract):
 
         if self._section_panel is None:    
             l = QGridLayout()
+            p = Panel_Reference_Wing (self, self.app_model)
+            l.addWidget (p, 0, 0)
             self._section_panel = Edit_Panel (layout=l, auto_height=True, 
                                               has_head    = True, title       = self.name,
                                               switchable  = False)
@@ -2870,6 +2890,11 @@ class Diagram_Wing (Diagram_Abstract):
 
     def __init__(self, *args, **kwargs):
 
+        self._item_wing     : Item_Wing | None    = None   # 2D wing
+        self._item_wing_3d  : Item_Wing_3d | None = None   # 3D wing - None if no OpenGL
+        self._show_3d       = True                         # show 3D instead of 2D wing
+        self._panel_wing    = None                         # one panel for 2D and 3D wing
+
         super().__init__(*args, **kwargs)
 
         # set spacing between the two items
@@ -2881,16 +2906,88 @@ class Diagram_Wing (Diagram_Abstract):
     def create_diagram_items (self):
         """ create all plot Items and add them to the layout """
 
-        item = Item_Wing (self, self.app_model)
-        self._add_item (item, 0, 0, colspan=3, rowStretch=4)
+        # 2D and 3D wing - only one of them is shown. Each needs its own row: pyqtgraph's 
+        #    GraphicsLayout keeps only one item per cell - the hidden row collapses
+
+        # 3D first - without OpenGL the 2D wing is shown
+
+        try:
+            self._item_wing_3d = Item_Wing_3d (self, self.app_model, show=self._show_3d)
+            self._add_item (self._item_wing_3d, 1, 0, colspan=3, rowStretch=4)
+        except RuntimeError as error:
+            logger.warning (f"3D wing view unavailable: {error}")
+
+        self._item_wing = Item_Wing (self, self.app_model, show=not self.show_3d)
+        self._add_item (self._item_wing, 0, 0, colspan=3, rowStretch=4)
+
+        # 2D and 3D wing are exclusive - like radio buttons via the header switch of their panels
+
+        if self._item_wing_3d is not None:
+            self._item_wing.sig_visible.connect    (self._on_wing_item_visible)
+            self._item_wing_3d.sig_visible.connect (self._on_wing_item_visible)
 
         item = Item_Wing_Data (self, self.app_model)
-        self._add_item (item, 1, 0, rowspan=2, columnStretch=1, rowStretch=2)
-        item = Item_Wing_Performance (self, self.app_model)
-        self._add_item (item, 1, 1, rowspan=2, columnStretch=2, rowStretch=2)
+        self._add_item (item, 2, 0, rowspan=2, columnStretch=1, rowStretch=2)
+        # item = Item_Wing_Performance (self, self.app_model)
+        # self._add_item (item, 2, 1, rowspan=2, columnStretch=2, rowStretch=2)
 
         item = Item_Wing_Airfoils (self, self.app_model)
-        self._add_item (item, 1, 2, rowspan=2, columnStretch=4, rowStretch=2)
+        self._add_item (item, 2, 2, rowspan=2, columnStretch=4, rowStretch=2)
+
+
+    @property
+    def show_3d (self) -> bool:
+        """ True if the 3D wing is shown instead of the 2D wing """
+        return self._show_3d and self._item_wing_3d is not None
+
+
+    def set_show_3d (self, aBool : bool):
+        """ show the 3D or the 2D wing """
+        self._show_3d = aBool == True
+        if self._item_wing_3d is None:
+            return
+        self._item_wing.set_show    (not self.show_3d)
+        self._item_wing_3d.set_show (self.show_3d)
+        if self._panel_wing is not None:
+            self._panel_wing.refresh()                     # show options of 2D or 3D
+
+
+    def _on_wing_item_visible (self, aBool : bool, item : Diagram_Item):
+        """ slot - 2D or 3D wing switched on/off: switch the other one off/on """
+        other = self._item_wing_3d if item is self._item_wing else self._item_wing
+        other.set_show (not aBool)                         # emits again - but then without change 
+        self._show_3d = self._item_wing_3d.isVisible()
+        if self._panel_wing is not None:
+            self._panel_wing.refresh()
+
+
+    @property
+    def show_full_wing (self) -> bool:
+        """ True if both wing halves are shown - 2D and 3D """
+        return self._item_wing.show_full_wing
+
+
+    def set_show_full_wing (self, aBool : bool):
+        """ show both wing halves or only the right half - 2D and 3D """
+        self._item_wing.set_show_full_wing (aBool)
+        if self._item_wing_3d is not None:
+            self._item_wing_3d.set_show_mirrored (aBool)
+
+
+    @override
+    def _settings (self) -> dict:
+        """ return dictionary of self settings - 2D/3D and full wing (not the items' show state) """
+        d = {}
+        toDict (d, "show_3d",        self.show_3d)
+        toDict (d, "show_full_wing", self.show_full_wing)
+        return d
+
+
+    @override
+    def _set_settings (self, d : dict):
+        """ apply settings from a dictionary """
+        self.set_show_full_wing (fromDict (d, "show_full_wing", True))
+        self.set_show_3d        (fromDict (d, "show_3d", False))
 
 
     @override
@@ -2903,14 +3000,14 @@ class Diagram_Wing (Diagram_Abstract):
         l = QVBoxLayout()
         l.setContentsMargins (QMargins(0, 0, 0, 0)) 
 
-        # commmon panel 
-        add_section_caption (l, "Common")
-        l.addWidget (self.section_panel,stretch=0)
-
-        # diagrams 
         add_section_caption (l, "Diagrams")
 
+        # wing 2D / 3D 
+        l.addWidget (self.panel_wing,stretch=0)
+
         for item in self.diagram_items:
+            if item in (self._item_wing, self._item_wing_3d):
+                continue                                    # options are in panel_wing
             if item.section_panel is not None: 
                 l.addWidget (item.section_panel,stretch=0)
 
@@ -2920,21 +3017,77 @@ class Diagram_Wing (Diagram_Abstract):
 
 
     @property
-    def section_panel (self) -> Edit_Panel:
-        """ return section panel within view panel"""
+    def panel_wing (self) -> Edit_Panel:
+        """ panel with options of the 2D or the 3D wing """
 
-        if self._section_panel is None:    
+        if self._panel_wing is None:
+
+            item_2d = self._item_wing
+            item_3d = self._item_wing_3d
+            is_2d   = lambda: not self.show_3d
+            is_3d   = lambda: self.show_3d
 
             l = QGridLayout()
             r,c = 0, 0 
-            p = Panel_Reference_Wing (self, self.app_model)
-            l.addWidget (p, r, c, 1, 1)
+            CheckBox (l,r,c, text="Show 3D", colSpan=2,
+                      get=lambda: self.show_3d, set=self.set_show_3d,
+                      hide=lambda: item_3d is None,
+                      toolTip="Show the 3D wing instead of the 2D wing.")
+            r += 1
+            CheckBox (l,r,c, text="Full Wing", colSpan=2,
+                      get=lambda: self.show_full_wing, set=self.set_show_full_wing,
+                      toolTip="Show both wing halves instead of only the right half.")
 
-            self._section_panel = Edit_Panel (layout=l, auto_height=True, 
-                                              has_head    = False,
-                                              switchable  = False)
+            # 2D wing
 
-        return self._section_panel 
+            r += 1
+            CheckBox (l,r,c, text="Reference Line", colSpan=2, hide=lambda: not is_2d(),
+                      get=lambda: item_2d.show_ref_line, set=item_2d.set_show_ref_line,
+                      toolTip="Show the chord reference line on the wing.")
+            r += 1
+            CheckBox (l,r,c, text="Wing Sections", colSpan=2, hide=lambda: not is_2d(),
+                      get=lambda: item_2d.show_wingSections, set=item_2d.set_show_wingSections,
+                      toolTip="Show the wing section positions.")
+            r += 1
+            CheckBox (l,r,c, text="Flaps", colSpan=2, hide=lambda: not is_2d(),
+                      get=lambda: item_2d.show_flaps, set=item_2d.set_show_flaps,
+                      toolTip="Show the flaps and their hinge line.")
+            r += 1
+            CheckBox (l,r,c, text="Neutral Point (geometric)", colSpan=2, hide=lambda: not is_2d(),
+                      get=lambda: item_2d.show_np, set=item_2d.set_show_np,
+                      toolTip="Show the geometric neutral point of the wing.")
+            r += 1
+            CheckBox (l,r,c, text="Airfoils", colSpan=2, hide=lambda: not is_2d(),
+                      get=lambda: item_2d.show_airfoils, set=item_2d.set_show_airfoils,
+                      toolTip="Show airfoil names at their wing sections.")
+
+            # 3D wing
+
+            if item_3d is not None:
+                r += 1
+                CheckBox (l,r,c, text="Surface", colSpan=2, hide=lambda: not is_3d(),
+                          get=lambda: item_3d.show_surface, set=item_3d.set_show_surface)
+                if DEV_MODE:
+                    r += 1
+                    CheckBox (l,r,c, text="Mesh (dev mode)", colSpan=2, hide=lambda: not is_3d(),
+                            get=lambda: item_3d.show_mesh, set=item_3d.set_show_mesh)
+                r += 1
+                CheckBox (l,r,c, text="Outline", colSpan=2, hide=lambda: not is_3d(),
+                          get=lambda: item_3d.show_outline, set=item_3d.set_show_outline)
+                r += 1
+                CheckBox (l,r,c, text="Wing Name", colSpan=2, hide=lambda: not is_3d(),
+                          get=lambda: item_3d.show_name, set=item_3d.set_show_name,
+                          toolTip="Print the wing name on the upper surface.")
+
+            l.setColumnMinimumWidth (0,70)
+            l.setColumnStretch (1,5)
+
+            self._panel_wing = Edit_Panel (layout=l, title="Wing",
+                                           auto_height=True, 
+                                           has_head    = True,
+                                           switchable  = False)
+
+        return self._panel_wing 
 
 
 class Diagram_Airfoils (Diagram_Abstract):

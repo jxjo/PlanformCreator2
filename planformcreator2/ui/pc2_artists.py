@@ -1013,6 +1013,15 @@ class Neutral_Point_Artist (Abstract_Artist_Planform):
             super().paint (painter, *args)
             painter.restore()
 
+    def __init__ (self, *args, centered : bool = False, **kwargs):
+        """
+        Args:
+            centered: put the NP on the symmetry axis (x=0) - NP of a full wing
+        """
+        self._centered = centered
+        super().__init__ (*args, **kwargs)
+
+
     def _plot (self): 
 
         _, _, _, _, np = self.wing.wing_data ()
@@ -1024,7 +1033,7 @@ class Neutral_Point_Artist (Abstract_Artist_Planform):
             symbol.closeSubpath()
 
         color = QColor ('#d0d0d0')
-        position = self.t_fn (np[0], np[1])
+        position = (0.0, np[1]) if self._centered else self.t_fn (np[0], np[1])
         label_opts = {'anchor': (0,1), 'color': QColor(self.COLOR_NORMAL),
                       'fill': pg.mkBrush(0, 0, 0, 200), 'offset': (0,-5),
                       'angle': 0, 'ensureInBounds': False}

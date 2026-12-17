@@ -21,6 +21,77 @@ logger = logging.getLogger(__name__)
 # logger.setLevel(logging.DEBUG)
 
 
+def stations_apply_width_min (yn_stations: np.ndarray, width_min: float | None) -> np.ndarray:
+    """Reserve minimum widths and distribute the remaining span by the original spacing."""
+
+    if width_min is None:
+        return yn_stations
+
+    panel_widths = np.diff (yn_stations)
+    if len (panel_widths) == 0:
+        return yn_stations
+
+    yn_range  = yn_stations[-1] - yn_stations[0]
+    width_max = yn_range / len (panel_widths)
+    if width_min >= width_max:
+        logger.warning (f"width_min {width_min:.3f} cannot be met with {len (panel_widths)} panels")
+        return np.linspace (yn_stations[0], yn_stations[-1], len (yn_stations))
+
+    width_remaining = yn_range - len (panel_widths) * width_min
+    fractions       = (yn_stations - yn_stations[0]) / yn_range
+    yn_adjusted     = (yn_stations[0] + np.arange (len (yn_stations)) * width_min +
+                       width_remaining * fractions)
+    yn_adjusted[0], yn_adjusted[-1] = yn_stations[0], yn_stations[-1]
+    return yn_adjusted
+
+
+def stations_align_to_sections (yn_stations: np.ndarray, section_yn: np.ndarray,
+                                indices: np.ndarray | None = None) -> np.ndarray:
+    """Move stations so that every section position lies on a station."""
+
+    section_yn = np.asarray (section_yn, dtype=float)
+    if len (section_yn) > len (yn_stations):
+        raise ValueError ("Not enough spanwise stations for all wing sections")
+
+    if indices is None:
+        station_indices = []
+        i_first = 0
+        for i_section, yn_section in enumerate (section_yn):
+            n_sections_remaining = len (section_yn) - i_section - 1
+            i_last = len (yn_stations) - n_sections_remaining - 1
+            candidate_indices = np.arange (i_first, i_last + 1)
+            i_nearest = candidate_indices[np.argmin (np.abs (yn_stations[candidate_indices] - yn_section))]
+            station_indices.append (i_nearest)
+            i_first = i_nearest + 1
+    else:
+        station_indices = np.asarray (indices, dtype=int)
+        if (len (station_indices) != len (section_yn) or
+                np.any (station_indices < 0) or np.any (station_indices >= len (yn_stations)) or
+                np.any (np.diff (station_indices) <= 0)):
+            raise ValueError ("Section station indices must be in range and strictly increasing")
+
+    yn_adjusted = np.copy (yn_stations)
+
+    # Stretch each original interval onto the corresponding section interval.
+    for i_section in range (len (section_yn) - 1):
+        i_start      = station_indices[i_section]
+        i_end        = station_indices[i_section + 1]
+        yn_start     = yn_stations[i_start]
+        yn_end       = yn_stations[i_end]
+        section_start  = section_yn[i_section]
+        section_end  = section_yn[i_section + 1]
+
+        for i_station in range (i_start, i_end + 1):
+            if yn_end == yn_start:
+                fraction = 0.0
+            else:
+                fraction = (yn_stations[i_station] - yn_start) / (yn_end - yn_start)
+            yn_adjusted[i_station] = section_start + fraction * (section_end - section_start)
+
+    return yn_adjusted
+
+
+
 class Mesh_Strategy:
     """Strategy interface for mesh span and edge geometry."""
 
@@ -791,70 +862,15 @@ class Mesh_Strategy_Smooth (Mesh_Strategy):
 
     def _apply_width_min (self, yn_stations: np.ndarray) -> np.ndarray:
         """Reserve minimum panel widths and distribute the remaining span by the original spacing."""
-
-        if self.width_min_targ is None:
-            return yn_stations
-
-        panel_widths = np.diff (yn_stations)
-        if len (panel_widths) == 0:
-            return yn_stations
-
-        yn_range = yn_stations[-1] - yn_stations[0]
-        width_max = yn_range / len (panel_widths)
-        if self.width_min_targ >= width_max:
-            logger.warning (f"{self}: width_min {self.width_min_targ:.3f} cannot be met with {len (panel_widths)} panels")
-            return np.linspace (yn_stations[0], yn_stations[-1], len (yn_stations))
-
-        width_min = self.width_min_targ
-
-        width_remaining = yn_range - len (panel_widths) * width_min
-        fractions = (yn_stations - yn_stations[0]) / yn_range
-        yn_adjusted = yn_stations[0] + np.arange (len (yn_stations)) * width_min + width_remaining * fractions
-        yn_adjusted[0], yn_adjusted[-1] = yn_stations[0], yn_stations[-1]
-        return yn_adjusted
+        return stations_apply_width_min (yn_stations, self.width_min_targ)
     
 
     def _align_to_sections (self, yn_stations: np.ndarray) -> np.ndarray:
         """Move stations so that every wing section lies on a panel boundary."""
 
-        sections = self.wingSections_mesh
-        section_yn = np.array ([section.xn for section in sections])
-
-        if len (section_yn) > len (yn_stations):
-            raise ValueError ("Not enough spanwise stations for all wing sections")
-
-        # Reserve a different, nearby station for every section. Reserving stations
-        # from root to tip ensures that their indices, and therefore their order,
-        # remain strictly increasing.
-        station_indices = []
-        i_first = 0
-        for i_section, yn_section in enumerate (section_yn):
-
-            n_sections_remaining = len (section_yn) - i_section - 1
-            i_last = len (yn_stations) - n_sections_remaining - 1
-            candidate_indices = np.arange (i_first, i_last + 1)
-            i_nearest = candidate_indices[np.argmin (np.abs (yn_stations[candidate_indices] - yn_section))]
-            station_indices.append (i_nearest)
-            i_first = i_nearest + 1
-
-        yn_adjusted = np.copy (yn_stations)
-
-        # Stretch the original station interval between two reserved stations to
-        # the corresponding section interval. This is the rubber-band step.
-        for i_section in range (len (section_yn) - 1):
-
-            i_start = station_indices[i_section]
-            i_end   = station_indices[i_section + 1]
-            yn_start = yn_stations[i_start]
-            yn_end   = yn_stations[i_end]
-            section_start = section_yn[i_section]
-            section_end   = section_yn[i_section + 1]
-
-            for i_station in range (i_start, i_end + 1):
-                fraction = (yn_stations[i_station] - yn_start) / (yn_end - yn_start)
-                yn_adjusted[i_station] = section_start + fraction * (section_end - section_start)
-
-        return yn_adjusted
+        return stations_align_to_sections (
+            yn_stations,
+            np.array ([section.xn for section in self.wingSections_mesh]))
 
 
     def y_stations (self) -> np.ndarray:

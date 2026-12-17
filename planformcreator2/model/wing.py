@@ -39,6 +39,7 @@ from airfoileditor.model.xo2_driver         import Worker
 
 from .VLM_wing                              import VLM_Wing
 from .planform_mesh                         import Planform_Mesh, Mesh_Strategy_Smooth
+from .wing_3d                               import Wing_3d
 from .image_definition                      import Image_Definition
 from .planform                              import (Planform, N_Distrib_Bezier, WingSections,
                                                     N_Distrib_Trapezoid, N_Distrib_Elliptical)
@@ -187,6 +188,7 @@ class Wing:
         # wing for VLM aero calculation    
 
         self._vlm_wing              = None
+        self._wing_3d               = None
 
         # miscellaneous parms
 
@@ -610,6 +612,8 @@ class Wing:
     def handle_airfoil_change (self):
         """ handle airfoil change in VLM wing """
 
+        self._wing_3d = None
+
         # ensure all wing sections have straked airfoils
         if not self.planform.wingSections.strak_done:
             self.planform.wingSections.do_strak (geometry_class=GEO_BASIC)
@@ -632,9 +636,18 @@ class Wing:
         return self._vlm_wing
 
 
+    @property
+    def wing_3d (self) -> Wing_3d:
+        """3D surface mesh of the wing for visualization."""
+        if self._wing_3d is None:
+            self._wing_3d = Wing_3d (self)
+        return self._wing_3d
+
+
     def vlm_wing_reset (self):
-        """ reset (will init new) VLM wing"""
+        """Reset the VLM and 3D wing models."""
         self._vlm_wing = None
+        self._wing_3d = None
 
 
     @property
@@ -1017,6 +1030,7 @@ class Wing:
                 self._planform_mesh = Planform_Mesh (self._planform, fromDict (parms, "panels", {}))
 
                 self._vlm_wing = None                                   # reset VLM wing
+                self._wing_3d = None                                    # reset 3D wing
                 self._background_image = None                           # reset to reload from new working dir and/or location
 
         return save_ok

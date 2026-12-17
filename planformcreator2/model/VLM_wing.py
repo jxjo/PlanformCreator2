@@ -727,20 +727,9 @@ class VLM_Wing:
         defining section. Coordinates accumulate from the root to keep the wing continuous.
         """
 
-        sections = [section for section in self._wing.planform.wingSections
-                    if section.defines_dihedral or section.is_tip]
-        
-        breaks   = np.array ([section.x / 1000.0 for section in sections])
-        angles   = np.radians ([section.dihedral for section in sections[:-1]])
-        lengths  = np.diff (breaks)
-        y_breaks = np.concatenate (([0.0], np.cumsum (lengths * np.cos (angles))))
-        z_breaks = np.concatenate (([0.0], np.cumsum (lengths * np.sin (angles))))
-
-        positions = np.asarray (span_positions, dtype=float)
-        if np.any (~np.isfinite (positions)) or np.any (positions < breaks[0]) or np.any (positions > breaks[-1]):
-            raise ValueError ("Span positions must be finite and within the wing")
-        
-        return np.interp (positions, breaks, y_breaks), np.interp (positions, breaks, z_breaks)
+        y_mm, z_mm = self._wing.planform.wingSections.span_to_yz_3d (
+            np.asarray (span_positions, dtype=float) * 1000.0)
+        return y_mm / 1000.0, z_mm / 1000.0
 
 
     @staticmethod
