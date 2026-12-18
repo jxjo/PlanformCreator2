@@ -6,7 +6,7 @@ import math
 from typing import TYPE_CHECKING
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QObject
+from PyQt6.QtCore import QEvent, QObject, QTimer
 from PyQt6.QtGui import QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QVector3D
 from PyQt6.QtWidgets import QGraphicsItem, QWidget
 
@@ -74,6 +74,8 @@ class Diagram_Item_3D(Diagram_Item):
     fov_ortho   = 1                                     # field of view for (near) orthographic views
     initial_view : tuple[float, float, float] | None = None   # (elevation, azimuth, fov) of the first fit - None: as above
     grid_min_elevation = 3                              # hide grid below - it would be a line
+    ROTATION_INTERVAL  = 16                             # auto rotation: ms between steps
+    ROTATION_STEP      = 0.4                            # auto rotation: degrees per step
 
     ready       : bool | None = None                    # 3D via OpenGL is usable - None until check_ready was called
     ready_msg   : str = "3D availability not checked"   # reason if not ready
@@ -148,6 +150,30 @@ class Diagram_Item_3D(Diagram_Item):
         self.gl_view.installEventFilter(self)           # camera rotation and hover by mouse
         self.viewBox.geometryChanged.connect(self._sync_gl_view)
         self.geometryChanged.connect(self._sync_gl_view)
+
+        self._rotation_timer = QTimer(self)             # auto rotation of the camera around the data
+        self._rotation_timer.setInterval(self.ROTATION_INTERVAL)
+        self._rotation_timer.timeout.connect(self._advance_rotation)
+
+
+    @property
+    def auto_rotate(self) -> bool:
+        """Whether the camera orbits around the data."""
+        return self._rotation_timer.isActive()
+
+
+    def set_auto_rotate(self, value: bool) -> None:
+        """Start or stop the auto rotation."""
+        if value:
+            self._rotation_timer.start()
+        else:
+            self._rotation_timer.stop()
+
+
+    def _advance_rotation(self) -> None:
+        if self.gl_view.isVisible():                    # nothing to do while hidden
+            self.gl_view.orbit(self.ROTATION_STEP, 0)
+            self._update_grid_visibility()
 
 
     @classmethod

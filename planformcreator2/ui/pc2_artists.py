@@ -2689,7 +2689,7 @@ class WingSections_Artist (Abstract_Artist_Planform):
                                                 on_changed=self.sig_wingSection_changed.emit)
                     self._add (pt) 
 
-            self._plot_section_twist (section, x, y, color)
+            self._plot_twist_dihedral_info (section, x, y, color)
 
         if self.show_mouse_helper and not (m == mode.WING_LEFT or m == mode.WING_RIGHT):
             # make scene clickable to add wing section 
@@ -2729,8 +2729,8 @@ class WingSections_Artist (Abstract_Artist_Planform):
                               textColor=color, textFill=text_fill, anchor=anchor)
 
 
-    def _plot_section_twist (self, section : WingSection, x, y, color):
-        """Plot section twist below the trailing edge, with interpolated values in hint color."""
+    def _plot_twist_dihedral_info (self, section : WingSection, x, y, color):
+        """Plot section twist or dihedralbelow the trailing edge, with interpolated values in hint color."""
 
         if not self.show_twist_dihedral:
             return
@@ -2740,7 +2740,9 @@ class WingSections_Artist (Abstract_Artist_Planform):
             return                                                    # skip left side root
 
         show_twist    =  self.wingSections.is_twisted and not section.is_root
-        show_dihedral =  self.wingSections.is_dihedral and not (section.is_root and section.dihedral == 0.0)
+        show_dihedral =  self.wingSections.is_dihedral and \
+                         not (section.is_root and section.dihedral == 0.0) and \
+                         not section.is_tip
 
         if show_twist:
             textColor = color if section.defines_twist else self.COLOR_HINT

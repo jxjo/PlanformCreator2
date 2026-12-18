@@ -1980,7 +1980,9 @@ class Item_Wing_Airfoils (Item_Abstract):
             l.setColumnStretch (3,2)
 
             self._section_panel = Edit_Panel (title=self.name, layout=l, auto_height=True,
-                                              switchable=False)
+                                              switchable=True,
+                                              switched_on = lambda: self.show,  
+                                              on_switched = lambda aBool: self.set_show(aBool))
         return self._section_panel
 
 
@@ -2025,9 +2027,10 @@ class Item_Wing_Data (Item_Abstract):
             l = QGridLayout()
             p = Panel_Reference_Wing (self, self.app_model)
             l.addWidget (p, 0, 0)
-            self._section_panel = Edit_Panel (layout=l, auto_height=True, 
-                                              has_head    = True, title       = self.name,
-                                              switchable  = False)
+            self._section_panel = Edit_Panel (layout=l, auto_height=True, title = self.name,
+                                              switchable  = True,
+                                              switched_on = lambda: self.show,  
+                                              on_switched = lambda aBool: self.set_show(aBool))
         return self._section_panel 
 
 
@@ -3078,6 +3081,10 @@ class Diagram_Wing (Diagram_Abstract):
                 CheckBox (l,r,c, text="Wing Name", colSpan=2, hide=lambda: not is_3d(),
                           get=lambda: item_3d.show_name, set=item_3d.set_show_name,
                           toolTip="Print the wing name on the upper surface.")
+                r += 1
+                CheckBox (l,r,c, text="Auto rotate", colSpan=2, hide=lambda: not is_3d(),
+                          get=lambda: item_3d.auto_rotate, set=item_3d.set_auto_rotate,
+                          toolTip="Let the wing rotate slowly.")
 
             l.setColumnMinimumWidth (0,70)
             l.setColumnStretch (1,5)
