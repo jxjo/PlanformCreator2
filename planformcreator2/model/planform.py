@@ -2197,6 +2197,8 @@ class WingSections (list [WingSection]):
                    ("Chord [mm]",      [section.c for section in sections],               ".2f"),
                    ("LE Pos [mm]",     [le for le, _ in le_te],                           ".2f"),
                    ("TE Pos [mm]",     [te for _, te in le_te],                           ".2f"),
+                   ("Twist [deg]",     [section.twist for section in sections],           ".2f"),
+                   ("Dihedral [deg]",  [section.dihedral for section in sections],        ".2f"),
                    ("Flap Depth [%]",  [section.flap_cn * 100 for section in sections],   ".2f"),
                    ("Flap Group",      [section.flap_group for section in sections],      None),
                    ("Airfoil File Name", [section.airfoil.fileName for section in sections], None)]
