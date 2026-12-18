@@ -32,6 +32,7 @@ class TestVLMOpPointApi (unittest.TestCase):
 
         self.assertEqual (op.q_dyn, polar.q_dyn)
         self.assertEqual (op.vtas, polar.vtas)
+        self.assertNotIn (VLM_Var.WING_V_Z, op.aero_results)
 
 
     def test_stripes_alpha_adds_local_twist_to_wing_alpha (self):
@@ -105,7 +106,7 @@ class TestVLMOpPointApi (unittest.TestCase):
         op._viscous_loop = Mock (return_value=_VLM_Lift_Solution (
             seed_results, seed_results[VLM_Var.CL_VLM], np.ones (2), 1))
         op.polar._build_airfoil_polar_stripes = Mock (return_value=[])
-        op._calc_drag = Mock (return_value={})
+        op._calc_drag = Mock (return_value={VLM_Var.WING_CD: 0.08})
         op._calc_moment = Mock (return_value={})
 
         results = op.aero_results
@@ -113,6 +114,8 @@ class TestVLMOpPointApi (unittest.TestCase):
         self.assertAlmostEqual (
             results[VLM_Var.WING_VTAS],
             round (vtas_from_q_dyn (q_dyn_from_load (op.polar.t2_wing_load, 0.6)), 2))
+        self.assertAlmostEqual (
+            results[VLM_Var.WING_V_Z], -op.vtas * 0.08 / np.sqrt (0.6**2 + 0.08**2))
         self.assertAlmostEqual (
             results[VLM_Var.WING_LIFT],
             op.polar.t2_wing_load * op.wing.wing_area_projected * 9.81)

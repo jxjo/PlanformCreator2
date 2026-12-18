@@ -62,7 +62,7 @@ _VLM_VAR_BASE = {VLM_Var.CL, VLM_Var.CD,                                # 'plain
                  VLM_Var.WING_CL, VLM_Var.WING_DRAG,             
                  VLM_Var.WING_CD, VLM_Var.WING_GLIDE, 
                  VLM_Var.WING_MOMENT, VLM_Var.WING_CM, VLM_Var.WING_LIFT,
-                 VLM_Var.WING_VTAS}
+                 VLM_Var.WING_VTAS, VLM_Var.WING_V_Z}
 
 _VLM_VAR_ALPHA_AXIS = {VLM_Var.Y, VLM_Var.WING_ALPHA}
 _VLM_VAR_CL_AXIS    = {VLM_Var.CL, VLM_Var.WING_CL, VLM_Var.WING_LIFT}
@@ -1862,7 +1862,7 @@ class VLM_Polar_Artist (Abstract_Artist_Planform):
     possible_vars = [VLM_Var.WING_CL, VLM_Var.WING_CD, VLM_Var.WING_GLIDE, VLM_Var.WING_CM, 
                      VLM_Var.WING_ALPHA, 
                      VLM_Var.WING_LIFT, VLM_Var.WING_DRAG, VLM_Var.WING_MOMENT,
-                     VLM_Var.WING_VTAS]
+                     VLM_Var.WING_VTAS, VLM_Var.WING_V_Z]
     
     additional_plots = {
         VLM_Var.WING_CD :           [VLM_Var.WING_CD_AIRFOIL, VLM_Var.WING_CD_IND],

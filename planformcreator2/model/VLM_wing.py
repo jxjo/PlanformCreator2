@@ -113,6 +113,7 @@ class VLM_Var (StrEnum_Extended):
     WING_CM_VLM     = "CM lift"                             # VLM moment coefficient of wing around cm_ref
     WING_MOMENT     = "Moment [N*m]"                        # total moment of wing around cm_ref
     WING_VTAS       = "v [m/s]"                             # velocity of wing (true airspeed, Q_inf)
+    WING_V_Z        = "v_z [m/s]"                           # T2 vertical velocity, negative in descent
 
 
 class VLM_KPI (StrEnum_Extended):
@@ -2263,6 +2264,17 @@ class VLM_OpPoint:
             drag_results = self._calc_drag (
                 results, stripe_polars, q_dyn, solution.cp)
             results.update (drag_results)
+
+            # add vertical velocity component WING_V_Z
+            if self.polar.is_T2:
+                cl = results[VLM_Var.WING_CL]
+                cd = results[VLM_Var.WING_CD]
+                if vtas is not None and np.isfinite (cd):
+                    results[VLM_Var.WING_V_Z] = -vtas * cd / np.hypot (cl, cd)
+                else:
+                    results[VLM_Var.WING_V_Z] = np.nan
+            else:
+                results[VLM_Var.WING_V_Z] = np.nan
 
             # add moment results to aero_results after viscous loop is finished
             moment_results = self._calc_moment (
