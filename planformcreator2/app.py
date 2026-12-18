@@ -55,7 +55,7 @@ from .app_modes              import Modes_Manager, Mode_Modify
 
 from .ui.pc2_diagrams        import (Diagram_Wing, Diagram_Planform, Diagram_Airfoils, Diagram_Making_Of,
                                     Diagram_Paneling, Diagram_Aero_Analysis, Diagram_Abstract)
-from .ui.diagram_3d          import Diagram_Item_3D
+from .ui.pc2_diagrams_3d     import Diagram_Item_3D
 
 
 logger = logging.getLogger(__name__)

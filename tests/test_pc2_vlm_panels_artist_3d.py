@@ -7,8 +7,8 @@ import numpy as np
 from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication
 
-from planformcreator2.ui.artist_3d import Artist_3D
-from planformcreator2.ui.diagram_3d import Diagram_Item_3D
+from planformcreator2.ui.pc2_artists_3d import Artist_3d
+from planformcreator2.ui.pc2_diagrams_3d import Diagram_Item_3D
 from planformcreator2.ui.pc2_artists_3d import VLM_Panels_Artist_3d
 
 
@@ -47,7 +47,7 @@ class _FakeGLItem:
 
 
 
-class _FakeArtist(Artist_3D):
+class _FakeArtist(Artist_3d):
 
     def __init__(self, *args, **kwargs):
         self.plot_count = 0

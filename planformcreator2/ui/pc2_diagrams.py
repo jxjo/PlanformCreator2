@@ -33,7 +33,7 @@ from ..model.planform   import Planform
 from ..model.VLM_wing   import VLM_OpPoint, VLM_Var, VLM_Polar_Comparison
 
 from .pc2_artists       import *
-from .pc_diagrams_3d    import Item_VLM_panels_3d, Item_Wing_3d
+from .pc2_diagrams_3d   import Item_VLM_panels_3d, Item_Wing_3d
 from .pc2_artists_3d    import VLM_Panels_Artist_3d, WingSections_Artist_3d
 from .pc2_dialogs       import (Dialog_Edit_Image, Dialog_Edit_Paneling, Dialog_Export_Xflr5,
                                 Dialog_Export_Flow5, Dialog_Export_FLZ,
