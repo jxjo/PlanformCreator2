@@ -184,6 +184,7 @@ class Wing:
         self._exporter_flow5        = None
         self._exporter_flz          = None 
         self._exporter_dxf          = None 
+        self._exporter_stl          = None 
 
         # wing for VLM aero calculation    
 
@@ -258,6 +259,10 @@ class Wing:
             p.set ("airfoils_export", self._exporter_airfoils._as_dict()) 
         if self._exporter_dxf:
             p.set ("dxf", self._exporter_dxf._as_dict()) 
+        if self._exporter_stl:
+            p.set ("stl", self._exporter_stl._as_dict()) 
+        elif fromDict (self._parms, "stl", None) is not None:
+            p.set ("stl", fromDict (self._parms, "stl", None))
 
         return p
 
@@ -740,13 +745,24 @@ class Wing:
 
     @property
     def exporter_dxf (self): 
-        """ returns class managing Dxf export """
+        """ returns exporter managing DXF export """
         from .wing_exports       import Exporter_DXF               # here - otherwise circular errors
 
         if self._exporter_dxf is None:                            # init exporter with parameters in sub dictionary       
             dxf_dict         = fromDict (self._parms, "dxf", "")
             self._exporter_dxf = Exporter_DXF(self, dxf_dict) 
         return self._exporter_dxf     
+
+
+    @property
+    def exporter_stl (self): 
+        """ returns exporter managing STL export of the 3D wing """
+        from .wing_exports       import Exporter_STL               # here - otherwise circular errors
+
+        if self._exporter_stl is None:                            # init exporter with parameters in sub dictionary       
+            stl_dict         = fromDict (self._parms, "stl", "")
+            self._exporter_stl = Exporter_STL (self, stl_dict) 
+        return self._exporter_stl     
 
 
     @property

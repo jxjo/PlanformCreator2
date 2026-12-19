@@ -761,6 +761,52 @@ class Wing_Name_Artist_3d(Wing_Artist_3d):
 
 
 
+class Wing_STL_Artist_3d(Artist_3d):
+    """Paint the triangles an Exporter_STL writes - shaded faces with their edges. Data object is the exporter."""
+
+    COLOR_SURFACE = (0.3, 0.3, 0.3, 0.7)
+
+    def __init__(self, *args, **kwargs):
+        self.n_faces = 0                                # number of triangles plotted
+        self.root_bounds : np.ndarray | None = None     # bounds of the vertices close to the root
+        super().__init__(*args, **kwargs)
+
+
+    def _plot(self) -> None:
+        vertices, faces = self.data_object.mesh()
+        faces           = faces.astype(np.int32)
+        self.n_faces    = len(faces)
+
+        depth_x         = np.ptp(vertices[:, 0])
+        y_abs           = np.abs(vertices[:, 1])
+        near_root       = vertices[y_abs <= y_abs.min() + 0.8 * depth_x]
+        self.root_bounds = np.array([near_root.min(axis=0), near_root.max(axis=0)])
+
+        # faces pushed back - no z-fighting with the edges
+        face_options = {GL.GL_DEPTH_TEST: True, GL.GL_BLEND: False, GL.GL_POLYGON_OFFSET_FILL: True,
+                        'glPolygonOffset': (1.0, 1.0)}
+        self._add_item(gl.GLMeshItem(
+            meshdata=gl.MeshData(vertexes=vertices, faces=faces),
+            smooth=False,
+            shader=SHADER_LIT,
+            color=self.COLOR_SURFACE,
+            drawEdges=False,
+            glOptions=face_options,
+        ))
+
+        edges = np.unique(np.sort(faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1), axis=0)
+        self._add_item(gl.GLLinePlotItem(
+            pos=vertices[edges.ravel()],
+            mode="lines",
+            color=COLOR_BOX.getRgbF(),
+            width=1.0,
+            antialias=True,
+            glOptions="opaque",
+        ))
+        self._add_bounds(vertices)
+
+
+
 class FlowArrow_Artist_3d(Artist_3d):
     """Paint a flat outlined arrow in front of the root leading edge showing the flow direction - labeled with alpha if there is an opPoint."""
 

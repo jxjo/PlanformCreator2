@@ -28,9 +28,10 @@ from ..model.planform                   import Planform, WingSections
 from ..model.image_definition           import Image_Definition
 from ..model.planform_mesh              import Mesh_Strategy, Mesh_Strategy_Smooth, Mesh_Strategy_Trapezoidal, Planform_Mesh
 from ..model.wing_exports               import (Exporter_Airfoils, Exporter_DXF, Exporter_Xflr5, 
-                                                Exporter_Flow5, Exporter_FLZ)
+                                                Exporter_Flow5, Exporter_FLZ, Exporter_STL)
 
 from .pc2_artists                       import Image_Artist, Planform_Artist, Ref_Line_Artist, mode
+from .pc2_diagrams_3d                   import Diagram_Item_3D, Item_Wing_STL_3d
 
 import logging
 logger = logging.getLogger(__name__)
@@ -713,6 +714,204 @@ class Dialog_Export_FLZ (Dialog_Modal):
         buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
 
         return buttonBox 
+
+
+
+class Dialog_Export_STL (Dialog_Modal):
+    """ 
+    Dialog to export the 3D wing as STL file to a subdirectory
+    """
+
+    _width  = 430
+
+    name = "Export 3D Wing as STL"
+
+    # --------------------------------------------------------
+
+    class Diagram_STL (Diagram):
+        """ The Diagram with the 3D preview of the STL export """
+
+        _width  = (400, None)
+        _height = (330, None)
+
+        def __init__(self, *args, **kwargs):
+
+            super().__init__(*args, **kwargs)
+
+            self.graph_layout.setContentsMargins (5,5,5,5)   
+
+
+        def replot (self, refit=False):
+            """ replot after an option changed - refit the root region (keeping the viewing angle) if the scale changed """
+            self.refresh (also_viewRange=False)
+            if refit:
+                self._item.refit_close_up ()
+
+
+        def create_diagram_items (self):
+            """ create the preview item - None if 3D is not available """
+            try:
+                self._item = Item_Wing_STL_3d (self, self._dataObject)
+                self._add_item (self._item, 0, 0)
+            except RuntimeError as error:
+                logger.warning (f"STL preview unavailable: {error}")
+                self._item = None
+
+        @override
+        def create_view_panel (self):
+            """ no view_panel """
+            pass
+
+    # --------------------------------------------------------
+
+    def __init__ (self, *args, **kwargs): 
+
+        self._export_btn : QPushButton = None
+        self._cancel_btn : QPushButton = None 
+        self._diagram    : Dialog_Export_STL.Diagram_STL | None = None
+        self._preview_key = None                                # options shown in the preview
+
+        if Diagram_Item_3D.check_ready():
+            self._width = 880                                   # room for the preview
+
+        super().__init__ ( *args, **kwargs)
+
+        # connect dialog buttons
+        self._cancel_btn.clicked.connect  (self.close)
+        self._export_btn.clicked.connect (self._export_stl)
+
+
+    @property
+    def wing (self) -> Wing:
+        return self.dataObject
+    
+    @property
+    def exporter_stl (self) -> Exporter_STL:
+        """ the model stl exporter"""
+        return self.wing.exporter_stl
+
+
+    def _init_layout(self) -> QLayout:
+
+        l = QGridLayout()
+        self._stl_filename = self.exporter_stl.stl_filename
+        r = 0 
+        Label  (l,r,0, colSpan=5, style=style.COMMENT, height=40,
+                get="The surface of the 3D wing is written as binary STL file.")
+        r += 1
+        SpaceR (l, r, height=5, stretch=0) 
+        r += 1
+        Field  (l,r,0, width=250, lab="File Name",
+                get=lambda: self._stl_filename,
+                set=lambda filename: setattr(self, "_stl_filename", filename),
+                toolTip="Enter a file name; .stl is added automatically if omitted.")
+        r += 1
+        Field  (l,r,0, width=250, lab="To Directory", get=lambda:self.exporter_stl.export_dir)
+        ToolButton(l,r,2, icon=Icon.OPEN, set=self._select_directory)
+        r += 1
+        CheckBox (l,r,1, colSpan=2, text="Clear directory before export",
+                  obj=self.exporter_stl, prop=Exporter_STL.clear_export_dir)
+
+        r += 1
+        SpaceR (l, r, stretch=0, height=15) 
+        r += 1
+        Label    (l,r,0, get="Unit")
+        ComboBox (l,r,1, width=80, options=list(Exporter_STL.UNITS),
+                  get=lambda: self.exporter_stl.unit, set=self.exporter_stl.set_unit)
+        r += 1
+        CheckBox (l,r,0, colSpan=4, text="Full wing",
+                  obj=self.exporter_stl, prop=Exporter_STL.full_wing,
+                  toolTip="Export both wing halves as two separate closed objects.")
+        r += 1
+        CheckBox (l,r,0, colSpan=4, text="Include fuselage gap",
+                  obj=self.exporter_stl, prop=Exporter_STL.fuselage,
+                  disable=lambda: not self.exporter_stl.full_wing or self.wing.fuselage_width <= 0,
+                  toolTip="Move the wing halves apart by the fuselage width.")
+        r += 1
+        CheckBox (l,r,0, colSpan=4, text="Fine mesh",
+                  obj=self.exporter_stl, prop=Exporter_STL.fine_mesh,
+                  toolTip="Use a finer surface mesh than in the 3D view - larger file.")
+
+        l.setColumnMinimumWidth (0,95)
+        l.setColumnStretch (4, 5)
+
+        # 3D preview to the right of the options
+
+        if Diagram_Item_3D.check_ready():
+            diagram = self.Diagram_STL (self, self.exporter_stl)
+            if diagram._item is not None:
+                self._diagram     = diagram
+                self._preview_key = self._options_key()
+                l.addWidget (diagram, 0, 5, r + 1, 1)
+                l.setColumnStretch (4, 0)
+                l.setColumnStretch (5, 1)
+
+        return l
+
+
+    def _options_key (self) -> tuple:
+        """ the options which change the exported surface """
+        e = self.exporter_stl
+        return (e.unit, e.full_wing, e.fuselage_width, e.fine_mesh)
+
+
+    def _select_directory (self):
+        """ select directory for export"""
+
+        directory = QFileDialog.getExistingDirectory(self, caption="Select Export Directory", directory=self.wing.workingDir)
+
+        if directory: 
+            self.exporter_stl.set_export_dir (directory)                    
+            self.refresh()
+
+
+    def _export_stl (self, *_):
+        """ do export stl"""
+
+        try:
+            filename = _validated_filename(self._stl_filename, ".stl")
+        except ValueError as error:
+            MessageBox.error(self, "Export STL", str(error))
+            return
+
+        try:
+            n_triangles = self.exporter_stl.do_it(stl_filename=filename)
+        except OSError as error:
+            show_export_error (self, "Export STL", error)
+            return
+
+        self.close()
+
+        self._toast_message(f"{filename} ({n_triangles} triangles) exported to {self.exporter_stl.export_dir}")
+
+
+    @override
+    def _on_widget_changed (self):
+        """ slot a input field changed - repanel and refresh - replot the preview if the surface changed """
+        self.refresh()
+
+        if self._diagram is not None and self._options_key() != self._preview_key:
+            unit_changed      = self._options_key()[0] != self._preview_key[0]
+            self._preview_key = self._options_key()
+            self._diagram.replot (refit=unit_changed)
+
+
+    @override
+    def _button_box (self):
+        """ returns the QButtonBox with the buttons of self"""
+
+        buttons = QDialogButtonBox.StandardButton.Cancel
+        buttonBox = QDialogButtonBox(buttons)
+
+        self._cancel_btn  = buttonBox.button(QDialogButtonBox.StandardButton.Cancel)
+
+        self._export_btn = QPushButton ("&Export", parent=self)
+        self._export_btn.setFixedWidth (80)
+
+        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
+
+        return buttonBox 
+
 
 
 

@@ -341,6 +341,7 @@ def start ():
 
     # init Qt Application and style  
 
+    QApplication.setAttribute (Qt.ApplicationAttribute.AA_ShareOpenGLContexts)  # 3D views in dialogs share GL resources with the main window
     app = QApplication(sys.argv)
     app.setStyle('fusion')
 

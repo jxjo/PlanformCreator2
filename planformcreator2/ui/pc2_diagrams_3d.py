@@ -26,6 +26,7 @@ from .pc2_artists_3d import (
     Wing_Mesh_Artist_3d,
     Wing_Name_Artist_3d,
     Wing_Outline_Artist_3d,
+    Wing_STL_Artist_3d,
     Wing_Surface_Artist_3d,
     gl,
 )
@@ -33,6 +34,7 @@ from .pc2_artists_3d import (
 if TYPE_CHECKING:
     from pyqtgraph.opengl import GLViewWidget
     from ..model.wing_3d import Wing_3d
+    from ..model.wing_exports import Exporter_STL
 
 logger = logging.getLogger(__name__)
 
@@ -675,3 +677,79 @@ class Item_Wing_3d(Diagram_Item_3D):
                 on_switched=lambda value: self.set_show(value),
             )
         return self._section_panel
+
+
+
+class Item_Wing_STL_3d(Diagram_Item_3D):
+    """3D item previewing the surface an Exporter_STL will write - data object is the exporter."""
+
+    name         = "STL 3D"
+
+
+    def __init__(self, *args, **kwargs):
+
+        self._stl_artist : Wing_STL_Artist_3d | None = None
+        self._close_up   = False                        # fit to the root region
+        self._first_fit  = True                         # the first fit is a close-up
+        super().__init__(*args, **kwargs)
+
+        self.setContentsMargins(0, 50, 0, 20)           # title and two-line subtitle above and buttons below the GL view
+
+    @property
+    def exporter(self) -> Exporter_STL:
+        return self._dataObject
+
+
+    @override
+    @property
+    def data_bounds(self) -> np.ndarray | None:
+        """The root region for the first view - so the triangles are visible. Fit shows everything."""
+        if self._close_up and self._stl_artist.root_bounds is not None:
+            return self._stl_artist.root_bounds
+        return super().data_bounds
+
+
+    @override
+    def setup_viewRange(self, elevation=None, azimuth=None, fov=None) -> None:
+        self._close_up = self._first_fit and elevation is None and azimuth is None and fov is None
+        super().setup_viewRange(elevation, azimuth, fov)
+        if self._close_up and self.data_bounds is not None:
+            self._first_fit = False
+        self._close_up = False
+
+
+    def refit_close_up(self) -> None:
+        """Fit the root region again keeping the viewing angle - after the data changed its scale."""
+        opts = self.gl_view.opts
+        self._close_up = True
+        super().setup_viewRange(opts["elevation"], opts["azimuth"], opts["fov"])
+        self._close_up = False
+
+
+    def _settings(self) -> dict:
+        return {}
+
+
+    def _set_settings(self, aDict: dict) -> None:
+        pass
+
+
+    def setup_artists(self) -> None:
+        self._stl_artist = Wing_STL_Artist_3d(self, lambda: self.exporter)
+        self._add_artist(self._stl_artist)
+
+
+    def plot_title(self, **kwargs) -> None:
+        """Title with the dimensions of the exported body in the export unit."""
+
+        subtitle = None
+        bounds   = self._stl_artist.bounds if self._stl_artist else None
+        if bounds is not None:
+            unit = self.exporter.unit
+            dec  = {"m": 2, "mm": 0, "inch": 1}.get(unit, 1)
+            x, y, z = bounds[1] - bounds[0]
+            subtitle = (f"Span {y:.{dec}f} x Depth {x:.{dec}f} x Height {z:.{dec}f} {unit}"
+                        f" - {self._stl_artist.n_faces} triangles")
+
+        title = '<span style="font-size: 12pt; color: whitesmoke">STL Preview</span>'
+        super().plot_title(title=title, subtitle=subtitle, offset=(0,0), **kwargs)

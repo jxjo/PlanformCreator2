@@ -37,7 +37,8 @@ from .pc2_diagrams_3d   import Item_VLM_panels_3d, Item_Wing_3d
 from .pc2_artists_3d    import VLM_Panels_Artist_3d, WingSections_Artist_3d
 from .pc2_dialogs       import (Dialog_Edit_Image, Dialog_Edit_Paneling, Dialog_Export_Xflr5,
                                 Dialog_Export_Flow5, Dialog_Export_FLZ,
-                                Dialog_Export_Airfoils, Dialog_Export_DXF, show_export_error)
+                                Dialog_Export_Airfoils, Dialog_Export_DXF, Dialog_Export_STL,
+                                show_export_error)
 
 from ..app_model        import App_Model
 
@@ -2897,6 +2898,7 @@ class Diagram_Wing (Diagram_Abstract):
         self._item_wing_3d  : Item_Wing_3d | None = None   # 3D wing - None if no OpenGL
         self._show_3d       = True                         # show 3D instead of 2D wing
         self._panel_wing    = None                         # one panel for 2D and 3D wing
+        self._panel_export  = None                         # panel with export buttons
 
         super().__init__(*args, **kwargs)
 
@@ -3015,8 +3017,33 @@ class Diagram_Wing (Diagram_Abstract):
                 l.addWidget (item.section_panel,stretch=0)
 
         l.addStretch(1)
+        l.addWidget (self.panel_export, stretch=0)          # export at bottom
 
         self._viewPanel = Container_Panel (layout=l,width=250)
+
+
+    @property
+    def panel_export (self) -> Edit_Panel:
+        """ panel with export buttons """
+
+        if self._panel_export is None:
+
+            l = QGridLayout()
+            Button  (l,0,0, text="STL...", width=100, set=self.export_stl,
+                     toolTip="Open the dialog to export the 3D wing as STL file.")
+            l.setColumnStretch (2,2)
+
+            self._panel_export = Edit_Panel (title="Export to", layout=l,
+                                             auto_height=True, main_margins = (10, 5,10, 10),
+                                             switchable=False, switched_on=True)
+        return self._panel_export 
+
+
+    def export_stl (self):
+        """ open export 3D wing to STL dialog """
+
+        dialog = Dialog_Export_STL (self.panel_export, self.wing, parentPos=(1.3,0.0), dialogPos=(0,1.2))  
+        dialog.exec()     
 
 
     @property

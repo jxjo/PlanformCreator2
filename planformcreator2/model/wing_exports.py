@@ -1549,3 +1549,139 @@ class Exporter_DXF (Exporter_Abstract):
         logger.info ("DXF file " + dxf_filename + " written to " + self.export_dir_abs)
 
         return n_airfoils
+
+
+# -----------------------------------------------------------------------------------
+
+
+class Exporter_STL (Exporter_Abstract):
+    """ 
+    Handle export of the 3D surface of the wing as binary STL file
+    """
+
+    EXPORT_DIR_SUFFIX = "_stl"
+
+    UNITS               = {"m": 1.0, "mm": 1000.0, "inch": 1.0 / 0.0254}     # factor from [m]
+    N_STATIONS_FINE     = 120                                                # fine mesh - span stations 
+    N_POINTS_SIDE_FINE  = 61                                                 #    and points per airfoil side
+
+
+    def __init__(self, wing : Wing, dataDict: dict = None):
+        super().__init__(wing, dataDict=dataDict)
+
+        unit = fromDict (dataDict, "unit", "mm")
+        self._unit      = unit if unit in self.UNITS else "mm"
+        self._full_wing = fromDict (dataDict, "full_wing", True)
+        self._fuselage  = fromDict (dataDict, "fuselage", True)
+        self._fine_mesh = fromDict (dataDict, "fine_mesh", False)
+
+        self._fine_3d     = None                                    # cached fine Wing_3d and the Wing_3d it was built for
+        self._fine_source = None
+
+
+    def _as_dict (self) -> dict:
+        """ returns a data dict with the parameters of self"""
+
+        d = {}
+        export_dir = Path(self._export_dir).as_posix() if self._export_dir else None
+        toDict (d, "export_dir", export_dir) 
+        toDict (d, "unit",       self._unit) 
+        toDict (d, "full_wing",  self._full_wing) 
+        toDict (d, "fuselage",   self._fuselage) 
+        toDict (d, "fine_mesh",  self._fine_mesh) 
+        return d
+
+
+    @property
+    def unit (self) -> str:
+        """ unit of the coordinates: m, mm or inch """
+        return self._unit
+
+    def set_unit (self, aStr : str):
+        if aStr in self.UNITS:
+            self._unit = aStr
+
+    @property
+    def full_wing (self) -> bool:
+        """ export both wing halves as two disconnected closed shells instead of the right half only """
+        return self._full_wing
+
+    def set_full_wing (self, aBool : bool):
+        self._full_wing = aBool == True
+
+    @property
+    def fuselage (self) -> bool:
+        """ move the wing halves apart by the fuselage width - full wing only """
+        return self._fuselage
+
+    def set_fuselage (self, aBool : bool):
+        self._fuselage = aBool == True
+
+    @property
+    def fuselage_width (self) -> float:
+        """ fuselage width [mm] taken into account by the export """
+        return self._wing.fuselage_width if self.full_wing and self.fuselage else 0.0
+
+    @property
+    def fine_mesh (self) -> bool:
+        """ finer surface mesh than the 3D view """
+        return self._fine_mesh
+
+    def set_fine_mesh (self, aBool : bool):
+        self._fine_mesh = aBool == True
+
+    @property
+    def stl_filename (self) -> str:
+        return self._wing.parm_path.stem + '_wing.stl'
+
+
+    def mesh (self) -> tuple[np.ndarray, np.ndarray]:
+        """ vertices in the unit of self and triangles (n, 3) of the surface to export """
+        from .wing_3d import Wing_3d                                # here - otherwise circular errors
+
+        wing_3d = self._wing.wing_3d
+        if self.fine_mesh:
+            if self._fine_source is not wing_3d:                    # wing_3d is replaced when the wing changes
+                self._fine_source = wing_3d
+                self._fine_3d     = Wing_3d (self._wing, n_stations_span=self.N_STATIONS_FINE,
+                                                         n_points_side=self.N_POINTS_SIDE_FINE)
+            wing_3d = self._fine_3d
+
+        if self.full_wing:
+            vertices, faces = wing_3d.shells (fuselage_width=self.fuselage_width / 1000.0)
+        else:
+            vertices, faces = wing_3d.triangles ()
+
+        return np.asarray (vertices, dtype=np.float64) * self.UNITS[self.unit], np.asarray (faces)
+
+
+    def do_it (self, stl_filename: str | None = None) -> int:
+        """
+        main entry: write the wing surface to the STL file defined in self parameters.
+        Returns the number of triangles written
+        """
+        vertices, faces = self.mesh ()
+        corners  = vertices[faces]                                  # (n, 3 corners, 3 coordinates)
+
+        normals  = np.cross (corners[:,1] - corners[:,0], corners[:,2] - corners[:,0])
+        length   = np.linalg.norm (normals, axis=1, keepdims=True)
+        normals  = np.divide (normals, length, out=np.zeros_like (normals), where=length > 0)
+
+        # binary STL: 80 byte header, count, then per triangle normal, 3 vertices, 2 byte attribute
+        record = np.dtype ([("normal", "<f4", 3), ("vertices", "<f4", (3,3)), ("attribute", "<u2")])
+        data   = np.zeros (len (corners), dtype=record)
+        data["normal"]   = normals
+        data["vertices"] = corners
+
+        self._ensure_export_dir()
+        stl_filename = stl_filename if stl_filename is not None else self.stl_filename
+        header = f"{self._wing.name} - PlanformCreator2 - unit {self.unit}".encode ("ascii", "replace")[:80]
+
+        with open (Path(self.export_dir_abs) / stl_filename, "wb") as f:
+            f.write (header.ljust (80, b" "))
+            f.write (np.uint32 (len (data)).tobytes())
+            f.write (data.tobytes())
+
+        logger.info ("STL file " + stl_filename + " written to " + self.export_dir_abs)
+
+        return len (data)

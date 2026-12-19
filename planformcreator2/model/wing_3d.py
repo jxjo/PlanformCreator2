@@ -229,6 +229,20 @@ class Wing_3d:
                 np.vstack ((right_faces, left_faces)).astype (np.int32))
 
 
+    def shells (self, fuselage_width: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Vertices [m] and outward oriented triangles of the full wing as two disconnected closed shells -
+        the right and the mirrored left half, each with its root cap, moved apart by fuselage_width [m].
+        """
+        n_vertices     = len (self.vertices)
+        right_vertices = self.vertices + np.array ([0.0, fuselage_width / 2.0, 0.0])
+        left_vertices  = right_vertices * np.array ([1.0, -1.0, 1.0])
+        left_faces     = self.faces[:, ::-1] + n_vertices                       # mirrored: reverse winding
+
+        return (np.vstack ((right_vertices, left_vertices)),
+                np.vstack ((self.faces, left_faces)).astype (np.int32))
+
+
     def le_line (self) -> np.ndarray:
         """Leading edge polyline (n_s, 3)."""
         return np.column_stack ((self.x[:, self.i_le], self.y[:, self.i_le], self.z[:, self.i_le]))
