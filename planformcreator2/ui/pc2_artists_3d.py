@@ -765,6 +765,7 @@ class Wing_STL_Artist_3d(Artist_3d):
     """Paint the triangles an Exporter_STL writes - shaded faces with their edges. Data object is the exporter."""
 
     COLOR_SURFACE = (0.3, 0.3, 0.3, 0.7)
+    CLOSE_UP_SPAN = 0.8                                 # span of the root region, relative to the depth of the body
 
     def __init__(self, *args, **kwargs):
         self.n_faces = 0                                # number of triangles plotted
@@ -777,9 +778,8 @@ class Wing_STL_Artist_3d(Artist_3d):
         faces           = faces.astype(np.int32)
         self.n_faces    = len(faces)
 
-        depth_x         = np.ptp(vertices[:, 0])
-        y_abs           = np.abs(vertices[:, 1])
-        near_root       = vertices[y_abs <= y_abs.min() + 0.8 * depth_x]
+        y_abs            = np.abs(vertices[:, 1])
+        near_root        = vertices[y_abs <= y_abs.min() + self.CLOSE_UP_SPAN * np.ptp(vertices[:, 0])]
         self.root_bounds = np.array([near_root.min(axis=0), near_root.max(axis=0)])
 
         # faces pushed back - no z-fighting with the edges

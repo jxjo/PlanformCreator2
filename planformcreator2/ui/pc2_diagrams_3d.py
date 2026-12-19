@@ -8,12 +8,11 @@ from typing import TYPE_CHECKING, override
 import numpy as np
 from PyQt6.QtCore import QEvent, QObject, QTimer
 from PyQt6.QtGui import QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QVector3D
-from PyQt6.QtWidgets import QGraphicsItem, QGridLayout, QWidget
+from PyQt6.QtWidgets import QGraphicsItem, QWidget
 
 from airfoileditor.base.artist import Artist, Text_Button
 from airfoileditor.base.diagram import Diagram_Item
 from airfoileditor.base.panels import Edit_Panel
-from airfoileditor.base.widgets import CheckBox
 
 from ..app_model import App_Model
 from ..model.VLM_wing import VLM_Wing
@@ -505,7 +504,6 @@ class Item_Wing_3d(Diagram_Item_3D):
 
         super().__init__(*args, **kwargs)
 
-
         # wing_3d is reset in notify_paneling_changed (planform and wing section changes end there)
         # and in handle_airfoil_change - refreshing on earlier signals would replot the old mesh
         self.app_model.sig_paneling_changed.connect(self.refresh)
@@ -549,19 +547,19 @@ class Item_Wing_3d(Diagram_Item_3D):
 
 
     def plot_title(self, **kwargs) -> None:
-        """Show mesh resolution and geometry features in the title."""
+        """Wing name as title, description and 'Created with PC2' as subtitle."""
 
-        wing = self.app_model.wing
-        title = f'<span style="font-size: 18pt; color: whitesmoke">{wing.name}</span>'
-        description = wing.description.replace ("\n", "<br/>")      # textItem needs <br>
-        powered = f"<span style='font-size: 8pt; color: #606060'>Created with PC2</span>"
-        description = f"{description}{"<br/>" if description else ""}{powered}"
+        wing        = self.app_model.wing
+        title       = f'<span style="font-size: 18pt; color: whitesmoke">{wing.name}</span>'
+        description = wing.description.replace("\n", "<br/>")       # label needs <br>
+        powered     = "<span style='font-size: 8pt; color: #606060'>Created with PC2</span>"
+        description = f"{description}{'<br/>' if description else ''}{powered}"
 
-        return super().plot_title (title=title, subtitle = description, **kwargs)
+        super().plot_title(title=title, subtitle=description, **kwargs)
 
 
     def setup_artists(self) -> None:
-        """Create the surface, mesh and outline artists."""
+        """Create the flow arrow, surface, mesh, outline and name artists."""
         options = dict(show_mirrored=self._show_mirrored,
                        fuselage_width_fn=lambda: self.app_model.wing.fuselage_width)
         self._surface_artist = Wing_Surface_Artist_3d(self, lambda: self.wing_3d, **options)
@@ -627,8 +625,6 @@ class Item_Wing_3d(Diagram_Item_3D):
         """Set visibility of the wing surface."""
         if self._surface_artist is not None:
             self._surface_artist.set_show(value)
-        if self._section_panel is not None:             # lazy - not created if only panel_wing is used
-            self.section_panel.refresh()
 
 
     def set_show_mesh(self, value: bool) -> None:
@@ -637,53 +633,17 @@ class Item_Wing_3d(Diagram_Item_3D):
             self._mesh_artist.set_show(value)
 
 
-    def set_show_thickness(self, value: bool) -> None:
-        """Set whether the surface is colored by the local profile height."""
-        if self._surface_artist is not None:
-            self._surface_artist.set_show_thickness(value)
-
-
     def set_show_outline(self, value: bool) -> None:
         """Set visibility of the wing outlines."""
         if self._outline_artist is not None:
             self._outline_artist.set_show(value)
 
 
-    @property
-    def section_panel(self) -> Edit_Panel:
-        """Section panel for toggling the surface, mesh and outline."""
-        if self._section_panel is None:
-            layout = QGridLayout()
-            CheckBox (layout, 0, 0, text="Surface",
-                      get=lambda: self._surface_artist.show if self._surface_artist else True,
-                      set=self.set_show_surface)
-            # CheckBox (layout, 1, 0, text="Color by thickness",
-            #           get=lambda: self._surface_artist.show_thickness if self._surface_artist else True,
-            #           set=self.set_show_thickness,
-            #           disable=lambda: not (self._surface_artist and self._surface_artist.show),
-            #           toolTip="Color the surface by the local profile height - from the chord line to the highest point.")
-            CheckBox (layout, 2, 0, text="Mesh",
-                      get=lambda: self._mesh_artist.show if self._mesh_artist else False,
-                      set=self.set_show_mesh)
-            CheckBox (layout, 3, 0, text="Outline",
-                      get=lambda: self._outline_artist.show if self._outline_artist else True,
-                      set=self.set_show_outline)
-            self._section_panel = Edit_Panel(
-                title=self.name,
-                layout=layout,
-                auto_height=True,
-                switchable=True,                        # Diagram_Wing switches 2D off/on
-                switched_on=lambda: self.show,
-                on_switched=lambda value: self.set_show(value),
-            )
-        return self._section_panel
-
-
 
 class Item_Wing_STL_3d(Diagram_Item_3D):
     """3D item previewing the surface an Exporter_STL will write - data object is the exporter."""
 
-    name         = "STL 3D"
+    name = "STL 3D"
 
 
     def __init__(self, *args, **kwargs):
@@ -693,7 +653,8 @@ class Item_Wing_STL_3d(Diagram_Item_3D):
         self._first_fit  = True                         # the first fit is a close-up
         super().__init__(*args, **kwargs)
 
-        self.setContentsMargins(0, 50, 0, 20)           # title and two-line subtitle above and buttons below the GL view
+        self.setContentsMargins(0, 50, 0, 20)           # title and subtitle above and buttons below the GL view
+
 
     @property
     def exporter(self) -> Exporter_STL:

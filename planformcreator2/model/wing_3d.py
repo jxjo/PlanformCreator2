@@ -191,7 +191,7 @@ class Wing_3d:
 
 
     @property
-    def wing (self) -> "Wing":
+    def wing (self) -> Wing:
         """Parent wing of the 3D representation."""
         return self._wing
 
@@ -200,33 +200,6 @@ class Wing_3d:
     def vlm_wing (self) -> VLM_Wing:
         """VLM wing of the wing - lazily created by the wing."""
         return self._wing.vlm_wing
-
-
-    def stripe_values (self, opPoint: VLM_OpPoint, var: VLM_Var) -> np.ndarray:
-        """Values of a VLM stripe variable at the stripes of self - NaN beyond the (cut) VLM tip."""
-        values = np.asarray (opPoint.aero_results[var], dtype=float)
-        return np.interp (self.stripes_s, self.vlm_wing.stripes_y, values, left=values[0], right=np.nan)
-
-
-    def triangles (self, mirrored: bool = False) -> tuple[np.ndarray, np.ndarray]:
-        """
-        Vertices [m] and outward oriented triangles of the closed half wing
-        or - if mirrored - of the closed full wing (left half welded at the root profile).
-        """
-        if not mirrored:
-            return self.vertices, self.faces
-
-        n_vertices = len (self.vertices)
-
-        left_vertices = self.vertices * np.array ([1.0, -1.0, 1.0])
-        right_faces   = self.faces[:self.face_groups["root_cap"].start]         # without root cap
-        left_faces    = right_faces[:, ::-1] + n_vertices                       # mirrored: reverse winding
-
-        # weld - root profile (station 0) of the left half is the one of the right half
-        left_faces    = np.where (left_faces < n_vertices + self.n_p, left_faces - n_vertices, left_faces)
-
-        return (np.vstack ((self.vertices, left_vertices)),
-                np.vstack ((right_faces, left_faces)).astype (np.int32))
 
 
     def shells (self, fuselage_width: float = 0.0) -> tuple[np.ndarray, np.ndarray]:

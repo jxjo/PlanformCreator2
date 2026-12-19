@@ -757,6 +757,7 @@ class Dialog_Export_STL (Dialog_Modal):
                 logger.warning (f"STL preview unavailable: {error}")
                 self._item = None
 
+
         @override
         def create_view_panel (self):
             """ no view_panel """

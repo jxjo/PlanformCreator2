@@ -165,10 +165,9 @@ class TestWing3d(unittest.TestCase):
         self.assertEqual(previous, len(mesh.faces))
 
         half_volume = _assert_closed_and_oriented(self, mesh.vertices, mesh.faces)
-        vertices, faces = mesh.triangles(mirrored=True)
+        vertices, faces = mesh.shells()
         self.assertTrue(np.all(faces >= 0))
         self.assertTrue(np.all(faces < len(vertices)))
-        self.assertFalse(np.any((faces >= len(mesh.vertices)) & (faces < len(mesh.vertices) + mesh.n_p)))
         full_volume = _assert_closed_and_oriented(self, vertices, faces)
         self.assertAlmostEqual(full_volume, 2.0 * half_volume, delta=abs(half_volume) * 1e-9)
 
@@ -191,21 +190,6 @@ class TestWing3d(unittest.TestCase):
         _ = wing.wing_3d
         wing.handle_airfoil_change()
         self.assertIsNone(wing._wing_3d)
-
-
-    def test_stripe_values_interpolate_to_mesh_stripes(self):
-        wing = self.create_wing()
-        mesh = wing.wing_3d
-        vlm = wing.vlm_wing
-        values = np.arange(len(vlm.stripes_y), dtype=float)
-        op_point = SimpleNamespace(aero_results={VLM_Var.CL: values})
-
-        actual = mesh.stripe_values(op_point, VLM_Var.CL)
-        expected = np.interp(mesh.stripes_s, vlm.stripes_y, values,
-                             left=values[0], right=np.nan)
-
-        np.testing.assert_allclose(actual, expected, equal_nan=True)
-        self.assertEqual(actual.shape, (mesh.n_s - 1,))
 
 
     def test_fixed_and_duplicate_rubber_band_anchors(self):

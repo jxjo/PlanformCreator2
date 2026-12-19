@@ -28,6 +28,7 @@ from airfoileditor.model.airfoil          import Airfoil, GEO_SPLINE, Flap_Defin
 from airfoileditor.model.airfoil_exports  import Dxf_Airfoil_Artist
 
 from .wing                                import Wing
+from .wing_3d                             import Wing_3d
 from .planform                            import Planform, WingSection, WingSections, Flap
 from planformcreator2.model.planform_mesh import Mesh_Strategy_Trapezoidal, Planform_Mesh
 
@@ -1632,12 +1633,12 @@ class Exporter_STL (Exporter_Abstract):
 
     @property
     def stl_filename (self) -> str:
+        """ default file name of the STL file """
         return self._wing.parm_path.stem + '_wing.stl'
 
 
     def mesh (self) -> tuple[np.ndarray, np.ndarray]:
         """ vertices in the unit of self and triangles (n, 3) of the surface to export """
-        from .wing_3d import Wing_3d                                # here - otherwise circular errors
 
         wing_3d = self._wing.wing_3d
         if self.fine_mesh:
@@ -1650,9 +1651,9 @@ class Exporter_STL (Exporter_Abstract):
         if self.full_wing:
             vertices, faces = wing_3d.shells (fuselage_width=self.fuselage_width / 1000.0)
         else:
-            vertices, faces = wing_3d.triangles ()
+            vertices, faces = wing_3d.vertices, wing_3d.faces
 
-        return np.asarray (vertices, dtype=np.float64) * self.UNITS[self.unit], np.asarray (faces)
+        return vertices * self.UNITS[self.unit], faces
 
 
     def do_it (self, stl_filename: str | None = None) -> int:
