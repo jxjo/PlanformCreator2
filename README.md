@@ -59,14 +59,12 @@ See [Installation](#installation) for detailed setup instructions, including Lin
 In PC2, a wing is defined by parameters and mathematical functions rather than by drawing its outline directly. Span, root chord and sweep set the overall dimensions, while the chord distribution and chord reference control the planform shape. These elements can be adjusted independently, either through input fields or by dragging control points in the diagrams.
 
 The design process is iterative: adjust the geometry or airfoil selection, assess the aerodynamic effects, and refine the design. A reference wing provides a baseline for judging whether a change brings the design closer to its intended purpose.
-
-<img src="images/PC2_usage.png" width="800" />
-
+<img src="images/PC2_usage.png" width="700" />
 Throughout this process, PC2 remains the single source of truth for wing geometry. For further analysis in external tools, export the wing's panel mesh and airfoils, then apply any resulting design refinements in PC2.
 
 Once the design is finalized, the planform and airfoils can be exported to CAD for final 3D work, such as mold design. Or simply enjoy the result of your design in the built-in 3D view of the wing.
 
-<img src="images/wing_3d.png" width="800" />
+<img src="images/wing_3d.png" width="700" />
 
 
 ## Designing a Planform
