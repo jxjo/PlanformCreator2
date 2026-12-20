@@ -508,7 +508,13 @@ class Item_Wing_3d(Diagram_Item_3D):
         # and in handle_airfoil_change - refreshing on earlier signals would replot the old mesh
         self.app_model.sig_paneling_changed.connect(self.refresh)
         self.app_model.sig_airfoil_changed.connect(self.refresh)
-        self.app_model.sig_wing_meta_changed.connect(lambda: self._name_artist.refresh())
+        self.app_model.sig_wing_meta_changed.connect(self._on_wing_meta_changed)
+
+
+    def _on_wing_meta_changed(self) -> None:
+        if self._name_artist is not None:
+            self._name_artist.refresh()
+        self.plot_title ()
 
 
     @override
@@ -661,8 +667,16 @@ class Item_Making_Of_Wing_3d(Diagram_Item_3D):
         # like Item_Wing_3d - wing_3d is reset in notify_paneling_changed and handle_airfoil_change
         self.app_model.sig_paneling_changed.connect(self.refresh)
         self.app_model.sig_airfoil_changed.connect(self.refresh)
+        self.app_model.sig_wing_meta_changed.connect(self._on_wing_meta_changed)
 
         self.set_auto_rotate(True)
+
+
+    def _on_wing_meta_changed(self) -> None:
+
+        name_artist : Wing_Name_Artist_3d | None = self._get_artist (Wing_Name_Artist_3d) [0]
+        if name_artist is not None:
+            name_artist.refresh()
 
 
     @property
