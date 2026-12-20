@@ -2,22 +2,25 @@
 
 All notable changes to this project will be documented in this file.
 
-## 5.0.3
+## 5.1.0
+
+This feature release adds 3D views of the wing and its panel mesh, twist and dihedral at wing sections, and STL export.
+Twist and dihedral are taken into account in the VLM analysis and in all exports.
 
 ### Added
 
-- Wing: New 3D view of the final wing 
+- Wing: New 3D view of the final wing
 - Wing: STL export of the final wing
 - Planform: Twist of wing sections - set per section, interpolated in between, the tip inherits it unless defined
 - Planform: Dihedral of wing sections - set per section, inherited from the next section inboard
-- Paneling: New 3D view of the paneled wing 
+- Paneling: New 3D view of the paneled wing
 - Paneling: Cp colors of the panels also in the 3D view
 - Paneling: Flow arrow in the 3D view showing the angle of attack of the current operating point
 - VLM: Analysis takes twist and dihedral of the wing into account
 - VLM: Vertical velocity for T2 polars
-- XFLR5, flow5, FLZ export: Take over twist and dihedral of the wing sections
+- XFLR5, flow5, FLZ export: Include twist and dihedral of the wing sections
 - DXF export: Print twist and dihedral at the wing sections
-- CSV export: Added twist and dihedral
+- CSV export: Add twist and dihedral
 
 ### Changed
 

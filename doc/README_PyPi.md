@@ -13,7 +13,9 @@
 * Import a drawing or photo as a background image
 * Add wing sections at fixed span positions or relative chord lengths
 * Define the flap hinge line and flap groups
-* Export the planform and airfoils for use in CAD, or wing section geometry as CSV
+* Set twist and dihedral at wing sections
+* View the final wing in 3D
+* Export the planform and airfoils for use in CAD, the wing surface as STL, or wing section geometry as CSV
 
 ### Airfoils and Polars
 
@@ -24,8 +26,8 @@
 
 ### Paneling and Aero Analysis
 
-* Generate trapezoidal meshes or Smooth meshes for Bezier-based planforms
-* Calculate spanwise lift, drag and pitching moment using VLM combined with airfoil polar data
+* Generate trapezoidal meshes or Smooth meshes for Bezier-based planforms, and inspect them in 3D
+* Calculate spanwise lift, drag and pitching moment using VLM combined with airfoil polar data, including twist and dihedral
 * Identify critical wing regions where stall is expected to begin
 * Evaluate wing polars at constant airspeed (T1) or constant wing loading (T2), glide performance and key performance indicators
 * Compare results with an elliptical reference planform or another PC2 design

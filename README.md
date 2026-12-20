@@ -5,9 +5,11 @@
 [![PyPI](https://img.shields.io/pypi/v/planformcreator2)](https://pypi.org/project/planformcreator2/)
 [![License](https://img.shields.io/github/license/jxjo/PlanformCreator2)](LICENSE)
 
-# Version 5.0
+# Version 5.1
 
-Version 5.0 integrates [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) as a fast alternative to Xfoil for airfoil polar generation. Wing analysis now includes drag calculation and glide performance estimates, as well as comparison with a reference wing.
+Version 5 integrates [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) as a fast alternative to Xfoil for airfoil polar generation. Wing analysis now includes drag calculation and glide performance estimates, as well as comparison with a reference wing.
+
+Version 5.1 adds 3D views of the wing and its panel mesh, twist and dihedral at wing sections, and STL export.
 
 > [!TIP]
 > **New to wing analysis?** Start with [About Version 5.0](doc/About_5.0_en.md). It explains in plain terms how paneling, drag and T1/T2 polars work, what the results can and cannot tell you, and shows interactive demos.
@@ -20,7 +22,9 @@ Version 5.0 integrates [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) 
 * Import a drawing or photo of an existing wing as a background image
 * Add wing sections at fixed span positions or relative chord lengths
 * Define the flap hinge line and flap groups
-* Export the planform as DXF for use in CAD
+* Set twist and dihedral at wing sections
+* View the final wing in 3D
+* Export the planform as DXF for use in CAD, or the wing surface as STL
 
 ### Airfoils and Polars
 * Assign airfoils to wing sections and edit them using [AirfoilEditor](https://github.com/jxjo/AirfoilEditor)
@@ -28,8 +32,8 @@ Version 5.0 integrates [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) 
 * Generate and view airfoil polars using NeuralFoil or Xfoil
 
 ### Wing Performance Analysis
-* Automatically panel the wing for aerodynamic calculations
-* Calculate lift distribution using the vortex lattice method (VLM)
+* Automatically panel the wing for aerodynamic calculations and inspect the mesh in 3D
+* Calculate lift distribution using the vortex lattice method (VLM), including twist and dihedral of the wing
 * Identify critical wing regions where airfoils reach their maximum lift coefficient and stall is expected to begin
 * Calculate wing drag and estimate glide performance
 * Evaluate wing pitching moment
@@ -184,6 +188,11 @@ An optional common trailing-edge thickness (TE gap), specified in millimeters, r
 ### Export as CSV File
 
 Export wing-section geometry as CSV.
+
+
+### Export as STL File
+
+Export the surface of the finished wing as a binary STL file for 3D printing or further processing in CAD. Twist and dihedral are included.
 
 
 ## Airfoils and Polars
