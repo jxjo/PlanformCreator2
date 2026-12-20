@@ -32,7 +32,7 @@ class TestVLMOpPointApi (unittest.TestCase):
 
         self.assertEqual (op.q_dyn, polar.q_dyn)
         self.assertEqual (op.vtas, polar.vtas)
-        self.assertNotIn (VLM_Var.WING_V_Z, op.aero_results)
+        self.assertTrue (np.isnan (op.aero_results[VLM_Var.WING_V_Z]))       # vertical velocity is T2 only
 
 
     def test_stripes_alpha_adds_local_twist_to_wing_alpha (self):

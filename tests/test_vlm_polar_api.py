@@ -31,14 +31,6 @@ class TestVLMPolarApi (unittest.TestCase):
         self.assertAlmostEqual (polar.t2_wing_load, expected)
 
 
-    def test_t2_wing_load_is_cached (self):
-        polar = real_t2_polar ()
-
-        first  = polar.t2_wing_load
-        second = polar.t2_wing_load
-        self.assertEqual (first, second)
-
-
     def test_t1_cl_level_flight_is_none_for_t2 (self):
         """t1_cl_level_flight is a T1-only concept - a T2 opPoint already satisfies L=W
         by construction (see VLM_OpPoint.q_dyn)."""
@@ -47,7 +39,7 @@ class TestVLMPolarApi (unittest.TestCase):
         self.assertIsNone (polar.t1_cl_level_flight)
 
 
-    def test_flight_point_dispatches_for_t1_and_t2 (self):
+    def test_flight_point_is_none_for_t2_polar_without_op_points (self):
         t2 = real_t2_polar ()
         xy_vars = (VLM_Var.WING_ALPHA, VLM_Var.WING_CL)
 

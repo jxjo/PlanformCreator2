@@ -67,18 +67,12 @@ class TestVLMSectionPolarT1(unittest.TestCase):
         self.assertTrue(section_polar.is_ready)
 
 
-    def test_polar_at_ignores_its_argument_and_returns_the_fixed_polar(self):
+    def test_polar_at_ignores_its_arguments_and_returns_the_fixed_polar(self):
         section_polar = VLM_Section_Polar(self.vlm_polar, self.section)
         self.matching._values = {var.ALPHA: np.array([1.0])}
 
         self.assertIs(section_polar.polar_at(1.0), self.matching)
         self.assertIs(section_polar.polar_at(999_999.0), self.matching)
-
-
-    def test_polar_at_wing_cl_ignores_cl_for_t1_same_as_polar_at(self):
-        section_polar = VLM_Section_Polar(self.vlm_polar, self.section)
-        self.matching._values = {var.ALPHA: np.array([1.0])}
-
         self.assertIs(section_polar.polar_at_wing_cl(0.5), self.matching)
         self.assertIs(section_polar.polar_at_wing_cl(-3.0), self.matching)
 

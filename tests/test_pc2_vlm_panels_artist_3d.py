@@ -6,10 +6,12 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np
 from PyQt6 import sip
 from PyQt6.QtWidgets import QApplication
+from unittest import mock
 
 from planformcreator2.ui.pc2_artists_3d import Artist_3d
 from planformcreator2.ui.pc2_diagrams_3d import Diagram_Item_3D
 from planformcreator2.ui.pc2_artists_3d import VLM_Panels_Artist_3d
+
 
 
 
@@ -69,6 +71,13 @@ class _BoundsItem3D(Diagram_Item_3D):
 
 
 class TestVLMPanelArtist3D(unittest.TestCase):
+
+    def setUp(self):
+        # the GL view is created but never rendered - no real OpenGL context needed (offscreen)
+        patcher = mock.patch.object(Diagram_Item_3D, "ready", True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
     def test_mesh_and_panel_layers_are_independently_visible(self):
         artist = VLM_Panels_Artist_3d(_FakeItem3D(), lambda: None)

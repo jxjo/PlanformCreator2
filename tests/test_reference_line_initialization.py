@@ -66,7 +66,7 @@ class TestReferenceLineInitialization(unittest.TestCase):
             self.assertEqual(xn.tolist(), [0.0, 0.5, 1.0])
             self.assertEqual(yn.tolist(), [0.0, 0.1, 0.0])
             hinge_x, _ = planform.flaps.hinge_polyline()
-            self.assertEqual(hinge_x.tolist(), [0.0, 600.0, 1200.0])
+            self.assertEqual(hinge_x.tolist(), [0.0, 0.5 * planform.span, planform.span])
             self.assertEqual(ref_line._as_dict(), {"points": [(1, 0.2), (2, 0.1)]})
 
             saved = {}

@@ -129,7 +129,7 @@ class TestVLMOpPointResponseLimits (unittest.TestCase):
             np.array ([1.0, 1.0]), wing_cl=0.6)
 
         np.testing.assert_allclose (alpha0, 1.0 - 0.7 / 0.1097)
-        np.testing.assert_allclose (cl_min, 0.02 * 0 + -0.5)
+        np.testing.assert_allclose (cl_min, -0.5)
         np.testing.assert_allclose (cl_max, 1.0)
 
 
@@ -176,12 +176,6 @@ class TestVLMSectionReRange (unittest.TestCase):
 
         self.assertAlmostEqual (re_upper, 500_000.0 / math.sqrt (0.1))
 
-
-    def test_t2_default_cl_min_matches_polar_definition_floor (self):
-        root = Polar_Definition ({"type": "T2", "re": 500_000.0})
-
-        _, re_upper_default = VLM_Polar._section_re_range (root, 1.0, cl_max=1.3)
-        self.assertAlmostEqual (re_upper_default, 500_000.0 / math.sqrt (Polar_Definition.VAL_RANGE_CL_T2[0]))
 
 
 

@@ -28,20 +28,13 @@ class TestSaveCsvErrors(unittest.TestCase):
         error.assert_not_called()
         self.toast.assert_called_once_with("polar.csv exported")
 
-    def test_failed_save_shows_no_toast(self):
-        def locked():
-            raise PermissionError(13, "Permission denied", "C:/dir/polar.csv")
-
-        self.save_csv(locked)
-
-        self.toast.assert_not_called()
-
     def test_permission_error_asks_to_close_other_program(self):
         def locked():
             raise PermissionError(13, "Permission denied", "C:/dir/polar.csv")
 
         error = self.save_csv(locked)
 
+        self.toast.assert_not_called()
         error.assert_called_once()
         title, text = error.call_args.args[1:3]
         self.assertEqual(title, "Export VLM Polar")
