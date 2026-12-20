@@ -64,7 +64,7 @@ Throughout this process, PC2 remains the single source of truth for wing geometr
 
 Once the design is finalized, the planform and airfoils can be exported to CAD for final 3D work, such as mold design. Or simply enjoy the result of your design in the built-in 3D view of the wing.
 
-<img src="images/wing_3d.png" width="700" />
+<img src="images/wing_3d.png" width="800" />
 
 
 ## Designing a Planform
