@@ -1385,6 +1385,28 @@ class Dxf_Wing_Artist (Dxf_Artist):
                                 align=TextAlign.LEFT))              # starts at section - twist starts here
 
 
+    def plot_dihedral (self):
+        """Plot dihedral of sections defining dihedral above the twist label."""
+
+        if not self.planform.wingSections.is_dihedral:
+            return
+
+        fontsize = (self.planform.chord_root / 230.0) * 5.0
+        is_twisted = self.planform.wingSections.is_twisted
+
+        sec : WingSection
+        for sec in self.wingSections:
+            if not sec.defines_dihedral:
+                continue
+
+            _, le_te = sec.line()
+            y_base = self._y_mirror (le_te)[0] + 50 - fontsize / 2
+            if is_twisted and sec.defines_twist and not sec.is_root:
+                y_base += fontsize * 1.5                                # stack above the twist label
+            self._plot(Cad_Text(f"Dihedral {sec.dihedral:.1f}°", (sec.x, y_base), fontsize,
+                                align=TextAlign.LEFT))              # dihedral starts at section toward tip
+
+
     def plot_airfoils (self, te_gap_mm = None, use_nick = False):
         # plot the airfoils in real size to the left of the planform
         # an absolute Te gap is set
@@ -1446,6 +1468,7 @@ class Dxf_Wing_Artist (Dxf_Artist):
             self.plot_flapLines()
         self.plot_wingSections()
         self.plot_twist()
+        self.plot_dihedral()
         self.plot_title()
         self.plot_airfoils(te_gap_mm=self._te_gap_mm, use_nick=self._use_nick)
 

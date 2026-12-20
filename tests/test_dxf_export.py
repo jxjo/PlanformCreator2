@@ -44,6 +44,7 @@ class TestDxfHingeLine(unittest.TestCase):
         artist.plot_hingeLine = Mock()
         artist.plot_wingSections = Mock()
         artist.plot_twist = Mock()
+        artist.plot_dihedral = Mock()
         artist.plot_flapLines = Mock()
         artist.plot_title = Mock()
         artist.plot_airfoils = Mock()
@@ -57,6 +58,7 @@ class TestDxfHingeLine(unittest.TestCase):
         artist.plot_hingeLine = Mock()
         artist.plot_wingSections = Mock()
         artist.plot_twist = Mock()
+        artist.plot_dihedral = Mock()
         artist.plot_flapLines = Mock()
         artist.plot_title = Mock()
         artist.plot_airfoils = Mock()
@@ -133,6 +135,38 @@ class TestDxfTwist(unittest.TestCase):
 
     def test_no_twist_labels_for_untwisted_wing(self):
         self.assertEqual(self._texts(is_twisted=False), [])
+
+
+
+class TestDxfDihedral(unittest.TestCase):
+
+    def _texts(self, is_dihedral: bool) -> list[str]:
+        def section(x, dihedral, defines_dihedral, defines_twist=False, is_root=False):
+            return SimpleNamespace(x=x, dihedral=dihedral, defines_dihedral=defines_dihedral,
+                                   defines_twist=defines_twist, is_root=is_root,
+                                   line=lambda: ([x, x], [0.0, 200.0]))
+        sections = [section(0.0, 3.0, True, is_root=True),
+                    section(400.0, 3.0, False),
+                    section(700.0, 0.0, True, defines_twist=True),
+                    section(1000.0, 0.0, False)]
+        planform = SimpleNamespace(
+            chord_root=200.0,
+            wingSections=SimpleNamespace(is_dihedral=is_dihedral, is_twisted=True,
+                                         without_for_panels=sections),
+        )
+        artist = Dxf_Wing_Artist(SimpleNamespace(planform=planform))
+        artist.plot_dihedral()
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "dihedral.dxf"
+            artist.save(str(path))
+            return [entity.dxf.text for entity in ezdxf.readfile(path).modelspace().query("TEXT")]
+
+    def test_dihedral_labels_only_for_defining_sections(self):
+        self.assertEqual(self._texts(is_dihedral=True), ["Dihedral 3.0°", "Dihedral 0.0°"])
+
+    def test_no_dihedral_labels_without_dihedral(self):
+        self.assertEqual(self._texts(is_dihedral=False), [])
 
 
 if __name__ == "__main__":
