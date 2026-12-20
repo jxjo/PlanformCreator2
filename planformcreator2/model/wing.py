@@ -137,12 +137,12 @@ class Wing:
         self._parms : Parameters    = p
 
         self._name                  = p.get ("wing_name", "My new Wing")
-        self._description           = p.get ("description", "This is just an example planform.\nUse 'New' to select another template.")
-        self._fuselage_width        = p.get ("fuselage_width", 80.0)
+        self._description           = p.get ("description", "This is an example planform.\nUse 'New' to select another template.")
+        self._fuselage_width        = p.get ("fuselage_width", 60.0)
         self._mass                  = p.get ("mass", None)
         self._flight_speed          = p.get ("flight_speed", 25.0)
-        self._halfspan              = p.get ("halfspan", 1200.0)
-        self._chord_root            = p.get ("chord_root", 200.0)
+        self._halfspan              = p.get ("halfspan", 1000.0)
+        self._chord_root            = p.get ("chord_root", 220.0)
         self._sweep_angle           = p.get ("sweep_angle", 0.0)
 
         # polar definitions

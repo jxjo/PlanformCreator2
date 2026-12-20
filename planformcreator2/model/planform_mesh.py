@@ -946,7 +946,7 @@ class Planform_Mesh:
     def _from_dict (self, data: dict | None):
         """Load mesh settings, using the standard paneling defaults when absent."""
 
-        name = fromDict (data, "strategy", Mesh_Strategy_Trapezoidal.name)
+        name = fromDict (data, "strategy", Mesh_Strategy_Smooth.name)
         self.set_strategy_name (name)
 
 

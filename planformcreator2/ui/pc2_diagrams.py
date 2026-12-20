@@ -33,7 +33,7 @@ from ..model.planform   import Planform
 from ..model.VLM_wing   import VLM_OpPoint, VLM_Var, VLM_Polar_Comparison
 
 from .pc2_artists       import *
-from .pc2_diagrams_3d   import Item_VLM_panels_3d, Item_Wing_3d
+from .pc2_diagrams_3d   import Item_VLM_panels_3d, Item_Wing_3d, Item_Making_Of_Wing_3d
 from .pc2_artists_3d    import VLM_Panels_Artist_3d, WingSections_Artist_3d
 from .pc2_dialogs       import (Dialog_Edit_Image, Dialog_Edit_Paneling, Dialog_Export_Xflr5,
                                 Dialog_Export_Flow5, Dialog_Export_FLZ,
@@ -2768,8 +2768,27 @@ class Diagram_Making_Of (Diagram_Abstract):
 
         super().__init__(*args, **kwargs)
 
-        self.graph_layout.setContentsMargins (10,30,20,10)     # default margins
+        self._setup_layout ()
+
+
+    def _setup_layout (self):
+        """ margins, spacing and stretches of the grid - lost when the grid is rebuilt """
+
+        self.graph_layout.setContentsMargins (10,30,20,10)
         self.graph_layout.setHorizontalSpacing (20)
+        self.graph_layout.setVerticalSpacing (40)
+        self.graph_layout.setRowStretchFactor (0,3)
+        self.graph_layout.setRowStretchFactor (1,4)
+
+        self.graph_layout.setColumnMinimumWidth (0,400)
+        for col in range (3):
+            self.graph_layout.setColumnStretchFactor (col,1)
+
+
+    @override
+    def _rebuild_grid_layout (self):
+        super()._rebuild_grid_layout ()
+        self._setup_layout ()
 
 
     @override
@@ -2810,20 +2829,21 @@ class Diagram_Making_Of (Diagram_Abstract):
         self._add_item (item, 0, 2)
 
         item = Item_Making_Of_Planform (self, self.app_model)
-        self._add_item (item, 1, 0, colspan=2)
+        self._add_item (item, 1, 0)
+
+        # 3D wing needs OpenGL - without it the paneled wing takes the space
+
+        try:
+            item_3d = Item_Making_Of_Wing_3d (self, self.app_model)
+        except RuntimeError as error:
+            logger.warning (f"3D wing in overview unavailable: {error}")
+            item_3d = None
 
         item = Item_Making_Of_Paneled (self, self.app_model)
-        self._add_item (item, 1, 2)
+        self._add_item (item, 1, 1, colspan=1 if item_3d else 2)
 
-        self.graph_layout.setRowStretchFactor (0,2)
-        self.graph_layout.setRowStretchFactor (1,3)
-
-        self.graph_layout.setColumnStretchFactor (0,1)
-        self.graph_layout.setColumnMinimumWidth (0,400)
-        
-        self.graph_layout.setColumnStretchFactor (1,3)
-        self.graph_layout.setColumnStretchFactor (2,3)
-
+        if item_3d:
+            self._add_item (item_3d, 1, 2)
 
 
     @override
@@ -4183,13 +4203,13 @@ class Item_Making_Of_Planform (Item_Making_Of_Abstract):
     """ Making Of Diagram (Plot) Item for Planform  """
 
     title       = "3. Planform"                 
-    subtitle    = "Chord Distribution and Reference are combined to form the shape. The result is scaled by span and chord.<br> " + \
-                  "Finally a sweep angle is applied by shearing the planform."                         
+    subtitle    = "Chord Distribution and Chord Reference are combined to the planform.<br>" + \
+                  "It is scaled by span and root chord and finally sheared by the sweep angle."                         
 
     def setup_artists (self):
         self._add_artist (Planform_Artist     (self, lambda: self.planform))
         self._add_artist (Ref_Line_Artist     (self, lambda: self.planform, mode=mode.REF_TO_PLAN))
-        self._add_artist (Planform_Box_Artist (self, lambda: self.planform))
+        self._add_artist (Planform_Box_Artist (self, lambda: self.planform, show_angles=False))
         self._add_artist (WingSections_Artist (self, lambda: self.planform, show=False))
         self._add_artist (Flaps_Artist        (self, lambda: self.planform, show=False))
 
@@ -4204,17 +4224,14 @@ class Item_Making_Of_Planform (Item_Making_Of_Abstract):
         self.viewBox.invertY(True)
         self.showGrid(x=False, y=False)
 
-        self.setContentsMargins (0,70,20,20)
-
 
 
 class Item_Making_Of_Paneled (Item_Making_Of_Abstract):
     """ Making Of Diagram (Plot) Item for Planform  """
 
     title       = "4. Wing Analysis"                 
-    subtitle    = "The planform is idealized by panels being the starting basis <br>" + \
-                  "either for aerodynamic assessment of the lift reserves of the wing<br>" + \
-                  "or the export to Xflr5 or FLZ_vortex for further processing."                         
+    subtitle    = "The planform is idealized by panels - the basis for the<br>" + \
+                  "built-in aero analysis and for the export to Xflr5, flow5 or FLZ_vortex."                         
 
     @override
     def setup_artists (self):
@@ -4279,22 +4296,21 @@ class Item_Making_Of_Welcome (Item_Making_Of_Abstract):
     <span style="font-size: 12pt">{version}</span>  <br>
 <span style="font-size: 10pt; color: darkgray">
 <p>
-    Design a wing planform for CAD drafting or as input for Xflr5 or FLZ_vortex<br>
-    aerodynamic analysis.
+    Design a wing planform as a precise source for CAD (DXF export), assess its<br>
+    aerodynamics with the built-in analysis, or use it as input for Xflr5 or FLZ_vortex.
 </p>
 <p>
     The key concept in PlanformCreator2 is the <span style="color: whitesmoke">Chord Distribution</span>. <br>
     You define it first, and it largely determines the aerodynamic behavior<br>
-    of the wing. Even when the planform geometry is later distorted in the app,<br>
-    this chord distribution is retained.
+    of the wing. Even when the planform is later distorted in the app,<br>
+    the chord distribution is retained.
 </p>
 <p>
-    This overview shows how the final planform is constructed from <br>
-    <span style="color: whitesmoke">Chord Distribution</span> and <span style="color: whitesmoke">Chord Reference</span>.
+    This overview shows step by step how your wing is built - from <br>
+    <span style="color: whitesmoke">Chord Distribution</span> and <span style="color: whitesmoke">Chord Reference</span> to the 3D wing.
 </p>
 <p>
-    Try the functionality, or <em>Open</em> an existing
-    PlanformCreator2 file.
+    Try it out, or <em>Open</em> an existing PlanformCreator2 file.
 </p>
 <p>
     Use the little <span style="color: orange">mouse helper points</span> in the diagrams to explore the geometry.
@@ -4322,7 +4338,7 @@ class Item_Making_Of_Chord (Item_Making_Of_Abstract):
 
     title       = "1. Chord Distribution"                       # title of diagram item
     subtitle    = "Defines the chord along the span in a normalized system.<br>" + \
-                  "Chord at root equals to 100%"
+                  "The chord at the root equals 100%."
 
     def setup_artists (self):
         self._add_artist (Norm_Chord_Artist     (self, lambda: self.planform, mode=mode.NORM_NORM))
@@ -4353,8 +4369,8 @@ class Item_Making_Of_Chord_Reference (Item_Making_Of_Abstract):
     """ Making Of Diagram (Plot) Item for Chord distribution  """
 
     title       = "2. Chord Reference"                 
-    subtitle    = "Describes how much of the chord is added to the leading<br>" + \
-                  "and to the trailing edge in relation to the reference line."                         
+    subtitle    = "Defines how much of the chord is added to the leading<br>" + \
+                  "and to the trailing edge, relative to the reference line."                         
 
     def setup_artists (self):
         self._add_artist (Norm_Ref_Line_Artist (self, lambda: self.planform))
@@ -4368,7 +4384,7 @@ class Item_Making_Of_Chord_Reference (Item_Making_Of_Abstract):
     def setup_viewRange (self):
         self.viewBox.autoRange ()                            
         self.viewBox.setXRange (-0.1, 1.2, padding=0.0)       
-        self.viewBox.setYRange (-0.1, 1.2,  padding=0.0)       
+        self.viewBox.setYRange (-0.1, 1.2, padding=0.2)       
 
         x_axis : pg.AxisItem = self.getAxis ("bottom")
         x_axis.setLabel (units="%")
@@ -4379,47 +4395,6 @@ class Item_Making_Of_Chord_Reference (Item_Making_Of_Abstract):
         y_axis.setScale (100)
         self.viewBox.invertY(True)
         self.showGrid(x=False, y=False)
-
-
-
-class Item_Making_Of_Wing (Item_Making_Of_Abstract):
-    """ Making of Diagram (Plot) Item for a complete Wing
-    """
-
-    title       = "Wing"                 
-    subtitle    = "The half wing planform is mirrored and a fuselage width added."                         
-
-    @override
-    def setup_artists (self):
-        self._add_artist (Planform_Artist       (self, lambda: self.planform, mode=mode.WING_RIGHT, as_contour=True))
-        self._add_artist (Ref_Line_Artist       (self, lambda: self.planform, mode=mode.WING_RIGHT))
-        self._add_artist (Flaps_Artist          (self, lambda: self.planform, mode=mode.WING_RIGHT, show=False))
-        self._add_artist (WingSections_Artist   (self, lambda: self.planform, mode=mode.WING_RIGHT, show=False))
-
-        self._add_artist (Planform_Artist       (self, lambda: self.planform, mode=mode.WING_LEFT, as_contour=True))
-        self._add_artist (Ref_Line_Artist       (self, lambda: self.planform, mode=mode.WING_LEFT))
-        self._add_artist (Flaps_Artist          (self, lambda: self.planform, mode=mode.WING_LEFT, show=False))
-        self._add_artist (WingSections_Artist   (self, lambda: self.planform, mode=mode.WING_LEFT, show=False))
-
-        for artist in self._artists: artist.set_show_mouse_helper (False) 
-
-        # connect signals from artists to app model notify
-        self._setup_artists_slots()
-
-
-    @override
-    def setup_viewRange (self):
-        self.viewBox.setDefaultPadding(0.02)
-        self.viewBox.setAspectLocked()
-        self.viewBox.invertY(True)
-        self.viewBox.enableAutoRange()
-
-        self.showGrid(x=False, y=False)
-        self.showAxis('left', show=False)
-        self.showAxis('bottom', show=True)
-
-        self.setContentsMargins (50,50,20,20)                   # because no left y-axis
-
 
 
 

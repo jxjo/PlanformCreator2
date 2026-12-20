@@ -554,6 +554,12 @@ class Planform_Box_Artist (Abstract_Artist_Planform):
         - mode PLANFORM
     """
 
+    def __init__ (self, *args, show_angles=False, **kwargs):
+
+        self._show_angles    = show_angles                    # show angles at root chord
+        super().__init__ (*args, **kwargs)
+
+
     def _plot (self): 
 
         if not self.show_mouse_helper: return
@@ -581,20 +587,21 @@ class Planform_Box_Artist (Abstract_Artist_Planform):
         self._add (pt) 
 
         # angle of le and te at root 
+        if self._show_angles: 
+            x, le_y, te_y = self.planform.le_te_polyline()
 
-        x, le_y, te_y = self.planform.le_te_polyline()
+            xa, ya = x[0], le_y[0]
+            root_le_angle = self.planform.root_le_angle    
+            self._plot_point (xa, ya, size=0, text=f"LE {root_le_angle:g}°", anchor=(1.1,0.5),
+                            textColor=Artist.COLOR_HINT)
 
-        xa, ya = x[0], le_y[0]
-        root_le_angle = self.planform.root_le_angle    
-        self._plot_point (xa, ya, size=0, text=f"LE {root_le_angle:g}°", anchor=(1.1,0.5),
-                          textColor=Artist.COLOR_HINT)
-
-        root_te_angle = self.planform.root_te_angle   
-        xa, ya = x[0], te_y[0]
-        self._plot_point (xa, ya, size=0, text=f"TE {root_te_angle:.2f}°", anchor=(1.1,0.5),
-                          textColor=Artist.COLOR_HINT)
+            root_te_angle = self.planform.root_te_angle   
+            xa, ya = x[0], te_y[0]
+            self._plot_point (xa, ya, size=0, text=f"TE {root_te_angle:.2f}°", anchor=(1.1,0.5),
+                            textColor=Artist.COLOR_HINT)
     
         self.set_help_message ("Planform: Use control points of the enclosing box to modify root chord, span and sweep angle")
+
 
 
     class Movable_Box_Point (Movable_Point):

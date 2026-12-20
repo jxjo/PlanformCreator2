@@ -1818,7 +1818,7 @@ class WingSections (list [WingSection]):
         # new wing - create default sections
         if not sections:
             logger.info ('Creating example wing sections')
-            sections.append(WingSection (planform, {"xn": 0.0,  "flap_group":1}))
+            sections.append(WingSection (planform, {"xn": 0.0,  "flap_group":1, "dihedral":3.0}))
             sections.append(WingSection (planform, {"xn": 0.45, "flap_group":2}))
             sections.append(WingSection (planform, {"cn": 0.65, "flap_group":2}))
             sections.append(WingSection (planform, {"cn": 0.35, "flap_group":2}))

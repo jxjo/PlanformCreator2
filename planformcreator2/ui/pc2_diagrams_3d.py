@@ -640,6 +640,77 @@ class Item_Wing_3d(Diagram_Item_3D):
 
 
 
+class Item_Making_Of_Wing_3d(Diagram_Item_3D):
+    """Final step of the Making Of overview - the rotating 3D half wing."""
+
+    name        = "Making Of 3D"
+    title       = "5. Final Wing"
+    subtitle    = "Airfoils, twist and dihedral make the 3D wing.<br>" + \
+                  "Enjoy your new wing!"
+
+    ROTATION_DURATION = 5760                            # ms of auto rotation while visible
+    ROTATION_STEP     = 1.0                             # auto rotation: degrees per step
+
+
+    def __init__(self, *args, **kwargs):
+        self._rotated_ms = 0
+        super().__init__(*args, **kwargs)
+
+        self.setContentsMargins(20, 100, 20, 30)        # room for title and subtitle above and the view buttons below
+
+        # like Item_Wing_3d - wing_3d is reset in notify_paneling_changed and handle_airfoil_change
+        self.app_model.sig_paneling_changed.connect(self.refresh)
+        self.app_model.sig_airfoil_changed.connect(self.refresh)
+
+        self.set_auto_rotate(True)
+
+
+    @property
+    def app_model(self) -> App_Model:
+        return self._dataObject
+
+
+    @override
+    @property
+    def show_axis(self) -> bool:
+        return True
+
+
+    @property
+    def wing_3d(self) -> Wing_3d | None:
+        wing = self.app_model.wing
+        return wing.wing_3d if wing is not None else None
+
+
+    def _advance_rotation(self) -> None:
+        if self.gl_view.isVisible():
+            self._rotated_ms += self.ROTATION_INTERVAL
+            if self._rotated_ms > self.ROTATION_DURATION:
+                self.set_auto_rotate(False)
+                return
+        super()._advance_rotation()
+
+
+    def _settings(self) -> dict:
+        return {}
+
+
+    def _set_settings(self, aDict: dict) -> None:
+        pass
+
+
+    def _on_help_message(self, aArtist, aMessage, anchor=None) -> None:
+        """No user help messages - like the other Making Of items."""
+        pass
+
+
+    def setup_artists(self) -> None:
+        self._add_artist(Wing_Surface_Artist_3d(self, lambda: self.wing_3d))
+        self._add_artist(Wing_Name_Artist_3d(self, lambda: self.wing_3d,
+                                               name_fn=lambda: self.app_model.wing.name))
+
+
+
 class Item_Wing_STL_3d(Diagram_Item_3D):
     """3D item previewing the surface an Exporter_STL will write - data object is the exporter."""
 
