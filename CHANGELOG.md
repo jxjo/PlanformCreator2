@@ -16,12 +16,13 @@ All notable changes to this project will be documented in this file.
 - VLM: Analysis takes twist and dihedral of the wing into account
 - VLM: Vertical velocity for T2 polars
 - XFLR5, flow5, FLZ export: Take over twist and dihedral of the wing sections
-- DXF export: Show twist at the wing sections
+- DXF export: Print twist and dihedral at the wing sections
 - CSV export: Added twist and dihedral
 
 ### Changed
 
 - PyOpenGL is a new dependency for the 3D view
+- Revised Welcome diagram
 
 
 ## 5.0.2

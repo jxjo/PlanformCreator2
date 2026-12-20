@@ -64,8 +64,9 @@ The design process is iterative: adjust the geometry or airfoil selection, asses
 
 Throughout this process, PC2 remains the single source of truth for wing geometry. For further analysis in external tools, export the wing's panel mesh and airfoils, then apply any resulting design refinements in PC2.
 
-Once the design is finalized, the planform and airfoils can be exported to CAD for final 3D work, such as mold design.
+Once the design is finalized, the planform and airfoils can be exported to CAD for final 3D work, such as mold design. Or simply enjoy the result of your design in the built-in 3D view of the wing.
 
+<img src="images/wing_3d.png" width="800" />
 
 
 ## Designing a Planform
@@ -147,7 +148,6 @@ For trapezoidal planforms, the chord distribution is defined by the wing section
 <sup>Sections 'root', '1' and 'tip' define the trapezoidal planform. Section '2' adds a flap boundary without changing its shape.</sup>
 
 
-
 ### Hinge Line and Flap Depth
 
 Flaps are defined by a hinge line and the wing sections at their spanwise boundaries. Consecutive sections assigned to the same flap group belong to a single flap.
@@ -157,6 +157,20 @@ By default, the hinge line follows the planform's reference line.
 For independent control of flap depth, define a separate hinge line using hinge points at the root and tip. Additional hinge points at wing sections allow kinks in the line, for example when working with a curved planform reference line.
 
 <img src="images/flap_hinge_line.png" width="500" />
+
+
+### Twist and Dihedral
+
+A wing section can define a twist angle, a dihedral angle, or both. Neither setting changes the designed planform: all dimensions, such as span and chord, always refer to the wing without twist and dihedral. Both angles are taken into account in the [Aero Analysis](#aero-analysis).
+
+* **Twist**: A twist angle at a wing section twists the wing from the nearest section toward the root that also defines a twist (or from the root section) up to this section. Toward the tip, the angle stays constant until the next section that defines a twist, where the wing twists to the new value.
+* **Dihedral**: A dihedral angle at a wing section applies from this section toward the tip, until another section defines a new dihedral angle.
+
+Check both settings in the 3D view of [Paneling](#paneling) or in the 3D view of the wing.
+
+The angles are also included in the export to Xflr5, flow5 and FLZ_vortex, and are noted in the exported DXF file.
+
+
 
 ### Export as DXF File
 Export the planform as a DXF file for use in CAD. Airfoils can optionally be included in the drawing, exported separately as `.dat` files, or both.
@@ -385,13 +399,11 @@ Run the app by typing `planformcreator2` on the command line.
 ### Linux and macOS
 
 Use the Python package setup above, replacing `python` with `python3` if needed.
-
 NeuralFoil polar generation and the built-in wing analysis do not require Worker.
 
 #### Preparing Worker for Xfoil
-For Xfoil polar generation on Linux and macOS, compile `worker` and make it available on your `PATH` (for example in `/usr/local/bin`).
 
-See the [Xoptfoil2 installation instructions](https://github.com/jxjo/Xoptfoil2#installation) for details.
+For Xfoil polar generation on Linux and macOS, compile `worker` and make it available on your `PATH` (for example in `/usr/local/bin`). See  [Xoptfoil2 installation instructions](https://github.com/jxjo/Xoptfoil2#installation) for details.
 
 #### Ubuntu
 
