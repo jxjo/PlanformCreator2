@@ -16,10 +16,10 @@ import logging
 from PyQt6.QtWidgets        import (QMenu, QFileDialog, QMessageBox, QToolButton, QTabBar,
                                     QStylePainter, QStyleOptionTab, QStyle)
 from PyQt6.QtGui            import QDesktopServices, QCursor, QColor, QFont, QFontMetrics, QPalette
-from PyQt6.QtCore           import QUrl, QObject, QProcess, QMetaObject, QTimer, Qt, QSize
+from PyQt6.QtCore           import QUrl, QObject, QProcess, QMetaObject, QTimer, Qt, QSize, QMargins
 
 from airfoileditor.base.widgets         import * 
-from airfoileditor.base.panels          import Edit_Panel, MessageBox, Disabled_Overlay, Tab_Panel
+from airfoileditor.base.panels          import Edit_Panel, MessageBox, Disabled_Overlay, Tab_Panel, Toaster
 from airfoileditor.model.airfoil        import Airfoil, GEO_BASIC, Airfoil_Bezier, Airfoil_BSpline
 
 from ..model.wing           import Wing
@@ -1099,6 +1099,8 @@ class Panel_WingSection (Panel_Planform_Abstract):
             MessageBox.error(self, 'Load Airfoil', f"<b>{new_pathFileName}</b> couldn't be loaded.", min_height=60)
             return        
         
+        toast_copied = False
+
         # 1 not normalized -> normalize and copy
         if not airfoil.isNormalized:
 
@@ -1112,26 +1114,18 @@ class Panel_WingSection (Panel_Planform_Abstract):
 
             if button == QMessageBox.StandardButton.Cancel:
                 return
-            do_copy = True
 
-        # 2 normalized and not in airfoils_dir -> ask copy
+        # 2 normalized and not in airfoils_dir -> copied anyway (also on reload) - tell the user
         elif not already_there:    
+            toast_copied = True
 
-            text = f"<b>{airfoil.fileName}</b> will be copied into directory <b>{self.wing.airfoils_dir_rel}</b><br>" +\
-                f"which is the recommended location for airfoils of this planform.<br><br>" + \
-                f"Copy airfoil?"
-            msg = MessageBox (self, "Copy Airfoil", text, Icon (Icon.INFO), min_width=350)
-            msg.setStandardButtons(QMessageBox.StandardButton.Ok | MessageBox.StandardButton.No)
-            button = msg.exec()
+        # do it - will copy into airfoils_dir, assign polarSet and reset strak 
+        self.wingSections.create_airfoil_for (self.wingSection, new_pathFileName)
 
-            do_copy = button == QMessageBox.StandardButton.Ok
-
-        # 3 already there -> no copy
-        else:
-            do_copy = False
-
-        # do it - will assign polarSet and reset strak 
-        self.wingSections.create_airfoil_for (self.wingSection, new_pathFileName, into_airfoils_dir=do_copy)
+        if toast_copied:
+            Toaster.showMessage (self, f"{airfoil.fileName} copied to ./{self.wing.airfoils_dir_rel}",
+                                 corner=Qt.Corner.BottomLeftCorner, margin=QMargins(10, 10, 10, 5),
+                                 toast_style=style.GOOD, duration=3000, parentWindow=True)
 
         self.app_model.notify_airfoil_changed ()
 

@@ -1284,15 +1284,13 @@ class WingSection :
         self.set_airfoil (airfoil)
 
 
-    def set_airfoil_by_file (self, pathFileName_abs : str|None, into_airfoils_dir = True):
+    def set_airfoil_by_file (self, pathFileName_abs : str|None):
         """ 
-        set new airfoil by path
-            - if into_airfoils_dir is True, ensure it is in airfoils_dir of wing
+        set new airfoil by path - the airfoil file is always copied into airfoils_dir of wing
             - if pathFileName_abs is None - current airfoil will be a strak airfoil
 
         Args:
             pathFileName_abs:  absolute path of airfoil file to be set
-            into_airfoils_dir: if True the airfoil will be copied in the airfoils dir of the wing
         """
 
         # strak airfoil 
@@ -1306,34 +1304,28 @@ class WingSection :
             raise FileNotFoundError (f"{self} airfoil file {pathFileName_abs} not found")
 
         fileName = source_file.name
-        airfoil_pathFileName_abs = pathFileName_abs
-        
-        if into_airfoils_dir:
-            airfoils_dir = Path (self._planform.wing.airfoils_dir)
-            target_file  = airfoils_dir / fileName
-            airfoil_pathFileName_abs = str(target_file)
 
-            # always copy (an existing file could be an outdated version) - except self is already the file in airfoils dir
-            if not (target_file.exists() and target_file.samefile (source_file)):
-                airfoils_dir.mkdir (parents=True, exist_ok=True)
+        airfoils_dir = Path (self._planform.wing.airfoils_dir)
+        target_file  = airfoils_dir / fileName
 
-                # remove old polars of a former version of the airfoil
-                Worker.remove_polarDir (str(target_file))
+        # always copy (an existing file could be an outdated version) - except self is already the file in airfoils dir
+        if not (target_file.exists() and target_file.samefile (source_file)):
+            airfoils_dir.mkdir (parents=True, exist_ok=True)
 
-                shutil.copy2 (source_file, target_file)
-                logger.info (f"{self} copied airfoil {fileName} to {airfoils_dir}")
+            # remove old polars of a former version of the airfoil
+            Worker.remove_polarDir (str(target_file))
 
-        airfoil = Airfoil.onFileType (pathFileName=airfoil_pathFileName_abs, geometry=GEO_BASIC)
+            shutil.copy2 (source_file, target_file)
+            logger.info (f"{self} copied airfoil {fileName} to {airfoils_dir}")
+
+        airfoil = Airfoil.onFileType (pathFileName=str(target_file), geometry=GEO_BASIC)
         airfoil.load()
 
         # ensure airfoil is normalized (for strak) - if not create tmp airfoil 
         if not airfoil.isNormalized:
             airfoil.normalize(mod_string='_norm')
             logger.debug (f"{self} normalize airfoil {airfoil.fileName}")
-            if into_airfoils_dir:
-                airfoil.save()
-            else:
-                airfoil.saveAs (dir=self._planform.wing.airfoils_dir)
+            airfoil.save()
 
         self.set_airfoil (airfoil)
 
@@ -2054,17 +2046,16 @@ class WingSections (list [WingSection]):
 
 
     def create_airfoil_for (self, section: WingSection,
-                         pathFileName_abs : str | None,
-                         into_airfoils_dir = True):
+                         pathFileName_abs : str | None):
         """ 
-        Create and set airfoil for section optionally in airfoils dir
+        Create and set airfoil for section - the file is copied into airfoils dir
             - assign polarSet to new airfoil
             - reset strak 
         """
 
         # create and set into section
         new_pathFileName_abs = section.get_airfoil_file (pathFileName_abs)
-        section.set_airfoil_by_file (new_pathFileName_abs, into_airfoils_dir = into_airfoils_dir)
+        section.set_airfoil_by_file (new_pathFileName_abs)
 
         # assign polarSet
         polar_defs = self._planform.wing.polar_definitions

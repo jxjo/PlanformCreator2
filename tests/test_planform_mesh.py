@@ -202,7 +202,7 @@ def test_reloading_changed_source_at_same_path_invalidates_blend (tmp_path):
 
     source.set_xy (source.x, source.y * 1.05)
     source.save ()
-    sections.create_airfoil_for (sections[0], path, into_airfoils_dir=False)
+    sections.create_airfoil_for (sections[0], path)
     wing.handle_airfoil_change ()
 
     assert sections[0].airfoil.pathFileName_abs == path
