@@ -61,19 +61,16 @@ def calc_induced_velocities(aerogrid, Ma):
     D1_base = gamma / 4.0 / np.pi / mod_r1Xr2 ** 2.0 * (r0r1 / r1 - r0r2 / r2)
     D1_v = r1Xr2_y * D1_base
     D1_w = r1Xr2_z * D1_base
-    # Step 3
+    # Step 3 - ignore singular cases: control point at an end of the bound vortex or on its line
+    #          (distance to the line instead of |r1 x r2| which scales with panel size and would
+    #           drop the influence of very small panels)
     epsilon = 10e-6
-    ind = np.where(r1 < epsilon)[0]
-    D1_v[ind] = 0.0
-    D1_w[ind] = 0.0
+    r0_length = np.sqrt((P3[:, 0] - P1[:, 0]) ** 2.0 + (P3[:, 1] - P1[:, 1]) ** 2.0 + (P3[:, 2] - P1[:, 2]) ** 2.0)
+    dist_to_line = mod_r1Xr2 / r0_length
 
-    ind = np.where(r2 < epsilon)[0]
-    D1_v[ind] = 0.0
-    D1_w[ind] = 0.0
-
-    ind = np.where(mod_r1Xr2 < epsilon)
-    D1_v[ind] = 0.0
-    D1_w[ind] = 0.0
+    singular = (r1 < epsilon) | (r2 < epsilon) | (dist_to_line < epsilon)
+    D1_v[singular] = 0.0
+    D1_w[singular] = 0.0
 
     # get final D1 matrix
     # D1 matrix contains the perpendicular component of induced velocities at all panels.

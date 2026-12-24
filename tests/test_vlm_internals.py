@@ -21,8 +21,8 @@ import numpy as np
 from airfoileditor.model.polar_set import (Polar, Polar_Definition, Polar_Interpolated, _compute_pre_stall_branch,
                                            polarType, var)
 from planformcreator2.model.VLM_wing import (POLAR_T1_STEP, VLM_OpPoint, VLM_Polar,
-                                            VLM_Section_Polar)
-from planformcreator2.model.VLM import calc_Ajj, calc_Qjj
+                                            VLM_Section_Polar, VLM_Wing)
+from planformcreator2.model.VLM import calc_Ajj, calc_induced_velocities, calc_Qjj
 from planformcreator2.model.wing import Wing
 
 from vlm_fixtures import TEMPLATE_PATH
@@ -646,3 +646,24 @@ class TestVLMSymmetricInfluence (unittest.TestCase):
 
                 np.testing.assert_allclose (q_symmetric, self._explicit_full_wing_q (aerogrid),
                                             rtol=1e-8, atol=1e-10)
+
+
+
+class TestVLMInfluenceOfSmallPanels (unittest.TestCase):
+
+    @staticmethod
+    def _flat_aerogrid (panel_size: float) -> dict:
+        """ 3 x 2 panels - all dimensions scale with panel_size [m] """
+        y = np.arange (4) * panel_size
+        x = np.tile (np.arange (3) * panel_size, (4, 1))
+        panels, _ = VLM_Wing._generate_panels (x, y, np.zeros_like (y))
+        return VLM_Wing._build_aeorogrid (None, panels)
+
+
+    def test_influence_scales_with_inverse_panel_size (self):
+        """ very small (tip) panels must not be dropped - D is proportional to 1 / length """
+        small = calc_induced_velocities (self._flat_aerogrid (0.002), Ma=0.0)
+        large = calc_induced_velocities (self._flat_aerogrid (2.0), Ma=0.0)
+
+        for d_small, d_large in zip (small, large):
+            np.testing.assert_allclose (d_small, d_large * 1000.0, rtol=1e-8)
