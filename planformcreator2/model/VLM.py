@@ -127,7 +127,7 @@ def mirror_aerogrid_xz(aerogrid):
     tmp['offset_l'][:, 1] = -tmp['offset_l'][:, 1]
     tmp['offset_P1'][:, 1] = -tmp['offset_P1'][:, 1]
     tmp['offset_P3'][:, 1] = -tmp['offset_P3'][:, 1]
-    tmp['N'][:, 1] = -aerogrid['N'][:, 1]
+    tmp['N'][:, 1] = aerogrid['N'][:, 1]        # reflected normal (-ny) with reversed vortex direction (-1) -> ny
     tmp['N'][:, 2] = -aerogrid['N'][:, 2]
     # assemble both grids
     aerogrid_xzsym = {'offset_j': np.vstack((aerogrid['offset_j'], tmp['offset_j'])),

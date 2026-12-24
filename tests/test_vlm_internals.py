@@ -10,6 +10,7 @@ test_vlm_oppoint_api.py, test_vlm_integration.py), which exercise the public sur
 should stay valid across internal refactors.
 """
 
+import copy
 import math
 import unittest
 from types import SimpleNamespace
@@ -21,6 +22,10 @@ from airfoileditor.model.polar_set import (Polar, Polar_Definition, Polar_Interp
                                            polarType, var)
 from planformcreator2.model.VLM_wing import (POLAR_T1_STEP, VLM_OpPoint, VLM_Polar,
                                             VLM_Section_Polar)
+from planformcreator2.model.VLM import calc_Ajj, calc_Qjj
+from planformcreator2.model.wing import Wing
+
+from vlm_fixtures import TEMPLATE_PATH
 
 
 class TestVLMStripePolarResolution (unittest.TestCase):
@@ -604,3 +609,40 @@ class TestOpPointReIteration (unittest.TestCase):
 
         for cl in (0.1, 0.9, 1.5):
             self.assertIs (section_polar.polar_at_wing_cl (cl), fixed_polar)
+
+
+
+class TestVLMSymmetricInfluence (unittest.TestCase):
+    """ the mirrored left half of the xz-symmetric influence matrix must be an exact mirror image """
+
+    @staticmethod
+    def _explicit_full_wing_q (aerogrid: dict) -> np.ndarray:
+        """ right-half influence of a full wing having a really reflected left half (bound vortex still +y) """
+        n    = aerogrid['n']
+        left = copy.deepcopy (aerogrid)
+        for key in ('offset_j', 'offset_P1', 'offset_P3'):
+            left[key][:, 1] = -left[key][:, 1]
+        left['offset_P1'], left['offset_P3'] = left['offset_P3'].copy (), left['offset_P1'].copy ()
+        left['N'][:, 1] = -aerogrid['N'][:, 1]
+
+        full = {key: np.vstack ((aerogrid[key], left[key])) for key in ('offset_j', 'offset_P1', 'offset_P3', 'N')}
+        full['A'] = np.hstack ((aerogrid['A'], left['A']))
+        full['l'] = np.hstack ((aerogrid['l'], left['l']))
+        full['n'] = 2 * n
+
+        Ajj, _ = calc_Ajj (full, Ma=0.0)
+        Q = -np.linalg.inv (Ajj)
+        return Q[:n, :n] + Q[:n, n:]                            # same downwash on both halves
+
+
+    def test_symmetric_matrix_equals_explicit_full_wing_with_dihedral (self):
+        for dihedral in (0.0, 5.0, 30.0):
+            with self.subTest (dihedral=dihedral):
+                wing = Wing (str (TEMPLATE_PATH))
+                wing.planform.wingSections[0].set_dihedral (dihedral)
+                aerogrid = wing.vlm_wing.aerogrid
+
+                q_symmetric, _ = calc_Qjj (aerogrid, Ma=0.0, xz_symmetry=True)
+
+                np.testing.assert_allclose (q_symmetric, self._explicit_full_wing_q (aerogrid),
+                                            rtol=1e-8, atol=1e-10)

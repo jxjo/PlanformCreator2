@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## 5.1.1
+
+### Fixed
+
+- VLM: Correct the mirrored half of the wing for wings with dihedral. Lift was too low with dihedral (thanks [brendan779](https://github.com/brendan779)!)
+- Airfoils: An airfoil assigned from outside the project is always copied into the airfoils directory
+
+
 ## 5.1.0
 
 This feature release adds 3D views of the wing and its panel mesh, twist and dihedral at wing sections, and STL export.
