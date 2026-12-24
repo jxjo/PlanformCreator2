@@ -82,20 +82,24 @@ class TestReferenceLineInitialization(unittest.TestCase):
             self.assertEqual(yn.tolist(), [0.0, 0.2, 0.1, 0.0])
 
 
-    def test_bezier_and_elliptical_initialization(self):
+    def test_bezier_and_elliptical_keep_saved_reference_line(self):
+        expected = {"px": [0.0, 0.5, 1.0], "py": [0.0, 0.2, 0.0]}
         with tempfile.TemporaryDirectory() as directory:
-            for style, expected in (
-                ("Bezier", {"px": [0.0, 0.5, 1.0], "py": [0.0, 0.2, 0.0]}),
-                ("Elliptical", {"px": [0.0, 1.0], "py": [0.0, 0.0]}),
-            ):
+            for style in ("Bezier", "Elliptical"):
                 with self.subTest(style=style):
                     wing = Wing(None, parameters={
                         "pc2_version": 5,
                         "chord_distribution": {"chord_style": style},
-                        "reference_line": {"px": [0.0, 0.5, 1.0], "py": [0.0, 0.2, 0.0]},
+                        "reference_line": dict(expected),
                     }, defaultDir=directory)
                     self.assertIsInstance(wing.planform.n_ref_line, N_Reference_Line_Bezier)
                     self.assertEqual(wing.planform.n_ref_line._as_dict(), expected)
+
+                    saved = {}
+                    wing.planform._save_to(saved)
+                    saved["pc2_version"] = 5
+                    loaded = Wing(None, parameters=saved, defaultDir=directory).planform
+                    self.assertEqual(loaded.n_ref_line._as_dict(), expected)
 
 
 if __name__ == "__main__":

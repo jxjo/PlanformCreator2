@@ -3018,12 +3018,10 @@ class Planform:
 
         # init reference line before section repair, which may reorder or remove sections
 
-        if chord_style == N_Distrib_Bezier.name:
-            self._n_ref_line = N_Reference_Line_Bezier (dataDict=fromDict(dataDict, "reference_line", {}))
-        elif chord_style == N_Distrib_Trapezoid.name:
+        if chord_style == N_Distrib_Trapezoid.name:
             self._n_ref_line = N_Reference_Line_Polyline (self, dataDict=fromDict(dataDict, "reference_line", {}))
-        else:
-            self._n_ref_line = N_Reference_Line_Bezier (dataDict={})
+        else:                                                       # Bezier and Elliptical
+            self._n_ref_line = N_Reference_Line_Bezier (dataDict=fromDict(dataDict, "reference_line", {}))
 
         self._wingSections.check_n_repair ()                        # sanity check (after wingSections are initialized!)
 
