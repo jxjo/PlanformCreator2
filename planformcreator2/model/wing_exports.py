@@ -29,6 +29,7 @@ from airfoileditor.model.airfoil_exports  import Dxf_Airfoil_Artist
 
 from .wing                                import Wing
 from .wing_3d                             import Wing_3d
+from .wing_solid                          import Wing_Solid, TE_GAP, X_BLEND
 from .planform                            import Planform, WingSection, WingSections, Flap
 from planformcreator2.model.planform_mesh import Mesh_Strategy_Trapezoidal, Planform_Mesh
 
@@ -1709,3 +1710,140 @@ class Exporter_STL (Exporter_Abstract):
         logger.info ("STL file " + stl_filename + " written to " + self.export_dir_abs)
 
         return len (data)
+
+
+
+# -----------------------------------------------------------------------------------
+
+
+class Exporter_STEP (Exporter_Abstract):
+    """ 
+    Handle export of the smooth closed solid of the wing as STEP file (mold making) - see Wing_Solid
+    """
+
+    EXPORT_DIR_SUFFIX = "_step"
+
+    TE_GAP_RANGE      = (0.1, 2.0)                                  # sensible TE gap [mm]
+    X_BLEND_RANGE     = (0.1, 1.0)
+
+
+    def __init__(self, wing : Wing, dataDict: dict = None):
+        super().__init__(wing, dataDict=dataDict)
+
+        self._te_gap      = fromDict (dataDict, "te_gap", TE_GAP)
+        self._x_blend     = fromDict (dataDict, "x_blend", X_BLEND)
+        self._flat        = fromDict (dataDict, "flat", True)
+        self._full_wing   = fromDict (dataDict, "full_wing", True)
+        self._fuselage    = fromDict (dataDict, "fuselage", True)
+
+        self._solid       = None                                    # cached Wing_Solid and the key it was built for
+        self._solid_key   = None
+
+
+    def _as_dict (self) -> dict:
+        """ returns a data dict with the parameters of self"""
+
+        d = {}
+        export_dir = Path(self._export_dir).as_posix() if self._export_dir else None
+        toDict (d, "export_dir",  export_dir) 
+        toDict (d, "te_gap",      self._te_gap) 
+        toDict (d, "x_blend",     self._x_blend) 
+        toDict (d, "flat",        self._flat) 
+        toDict (d, "full_wing",   self._full_wing) 
+        toDict (d, "fuselage",    self._fuselage) 
+        return d
+
+
+    @property
+    def te_gap (self) -> float:
+        """ absolute thickness of the trailing edge [mm] """
+        return self._te_gap
+
+    def set_te_gap (self, aVal : float):
+        self._te_gap = float (np.clip (aVal, *self.TE_GAP_RANGE))
+
+    @property
+    def x_blend (self) -> float:
+        """ chordwise blend range of the TE gap - blended into a linear shear at thin tip airfoils """
+        return self._x_blend
+
+    def set_x_blend (self, aVal : float):
+        self._x_blend = float (np.clip (aVal, *self.X_BLEND_RANGE))
+
+    @property
+    def flat (self) -> bool:
+        """ wing halves rotated back by the dihedral into the x-y plane (mold making) """
+        return self._flat
+
+    def set_flat (self, aBool : bool):
+        self._flat = aBool == True
+
+    @property
+    def full_wing (self) -> bool:
+        """ export both wing halves as two solids instead of the right half only """
+        return self._full_wing
+
+    def set_full_wing (self, aBool : bool):
+        self._full_wing = aBool == True
+
+    @property
+    def fuselage (self) -> bool:
+        """ move the wing halves apart by the fuselage width - full wing only """
+        return self._fuselage
+
+    def set_fuselage (self, aBool : bool):
+        self._fuselage = aBool == True
+
+    @property
+    def fuselage_width (self) -> float:
+        """ fuselage width [mm] taken into account by the export """
+        return self._wing.fuselage_width if self.full_wing and self.fuselage else 0.0
+
+    @property
+    def step_filename (self) -> str:
+        """ default file name of the STEP file """
+        return self._wing.parm_path.stem + '_wing.step'
+
+
+    @property
+    def wing_solid (self) -> Wing_Solid:
+        """ 
+        Wing_Solid for the current wing and parameters - a new (not built) one if the wing 
+        or a parameter of the solid changed 
+        """
+        key = (self._wing.wing_3d, self.te_gap, self.x_blend, self.flat)    # wing_3d is replaced when the wing changes
+        if self._solid is None or key != self._solid_key:
+            self._solid_key = key
+            self._solid     = Wing_Solid (self._wing, te_gap=self.te_gap, x_blend=self.x_blend, flat=self.flat)
+        return self._solid
+
+
+    def build_solid (self, on_step: Callable | None = None) -> Wing_Solid:
+        """ 
+        Build the Wing_Solid if not done yet - on_step (step_result) is called after each build step. 
+        Returns the Wing_Solid - check is_built for success
+        """
+        solid = self.wing_solid
+        if not solid.is_built:
+            solid.build (on_step=on_step)
+        return solid
+
+
+    def do_it (self, step_filename: str | None = None) -> Wing_Solid:
+        """
+        main entry: build the solid and write it to the STEP file defined in self parameters.
+        Returns the Wing_Solid with the results of the build - no file is written if it couldn't be built
+        """
+        solid = self.build_solid ()
+        if not solid.is_built:
+            logger.error (f"STEP file not written - solid of {self._wing.name} couldn't be built")
+            return solid
+
+        self._ensure_export_dir()
+        step_filename = step_filename if step_filename is not None else self.step_filename
+        solid.write_step (Path(self.export_dir_abs) / step_filename, full_wing=self.full_wing,
+                          fuselage_width=self.fuselage_width)
+
+        logger.info ("STEP file " + step_filename + " written to " + self.export_dir_abs)
+
+        return solid

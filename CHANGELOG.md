@@ -2,12 +2,18 @@
 
 All notable changes to this project will be documented in this file.
 
-## 5.1.1
+## 5.2.0 WiP
+
+This feature release adds STEP export.
+
+### Added 
+
+- Wing: STEP export 
 
 ### Fixed
 
 - VLM: Correct the mirrored half of the wing for wings with dihedral. Lift was too low with dihedral (thanks [brendan779](https://github.com/brendan779)!)
-- VLM: Do not drop the influence of very narrow tip panels. Polars ended too early and 'Set to max' did not work for such wings (e.g. Amokka)
+- VLM: Do not drop the influence of very narrow tip panels. Polars ended too early and 'Set to max' did not work for such wings (e.g. Amokka) (thanks [brendan779](https://github.com/brendan779)!)
 - Airfoils: An airfoil assigned from outside the project is always copied into the airfoils directory
 
 

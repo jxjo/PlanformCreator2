@@ -721,6 +721,12 @@ class N_Distrib_Bezier (N_Distrib_Abstract):
         self._u = np.linspace(0.0, 1.0, num=100)                # default Bezier u parameter
 
 
+    @property
+    def bezier (self) -> Bezier:
+        """ the Bezier curve of the chord distribution (xn, cn)"""
+        return self._bezier
+
+
     def _as_dict (self) -> dict:
         """ returns a data dict with the parameters of self"""
 
