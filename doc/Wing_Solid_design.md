@@ -420,10 +420,14 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
 |---|---|---|
 | **Pre-Check** (planform) | result of `pre_check()`, ~0.3 s | when shown and after a parameter of the solid changed |
 | **Solid Wing** (3D solid) | `te_gap`, `x_blend`, `flat` (only with dihedral), `smooth_strak`, *Generate*, result of `build()`, ~2 s | button *Generate* |
-| **Quality** (quality) | result, LE radius, parting line, *Zebra stripes* (3D solid) | with *Generate* |
+| **Quality** (views on request) | result, max. deviation, LE radius, parting line; checkboxes *Zebra stripes* and *Deviation from design* | with *Generate* |
 | **Export** | file name, directory, `full_wing`, `fuselage` | – |
 
 **Behaviour**
+- **Made for rare users** – a wing is exported maybe once a year: each panel starts with a one line hint (`HINT_...`), a question for
+  the checks, an action for *Solid Wing* and *Export*. The `help` of warnings or errors replaces the hint. Panels open when they are
+  needed: *Solid Wing* after the Pre-Check, *Quality* and *Export* after *Generate*.
+- **Enter key:** *Generate* until there is a solid, then *Export*. Opened again, the dialog shows a solid still being valid.
 - **Result of a stage:** one row with the icon of the worst message and a short text ("All checks passed", "Passed with 1
   warning", "Solid can't be generated", "1 panel, 5 faces, 15 span knots"). Below it what to do (`help`).
 - **No panel for messages and nothing twice:** what and where is shown in the planform, what to do in the panel (§8.1.2). The UI
@@ -432,7 +436,7 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
   disabled and the Pre-Check runs at once, without showing progress. The tip chord hint depends on `te_gap`. `full_wing` and
   `fuselage` only affect writing.
 - **Generate** runs synchronously with a wait cursor and a "Generating ..." row. Afterwards the planform is switched off – but not
-  after an error, as it shows the location.
+  after an error, as it shows the location, and not without OpenGL.
 - **Export** is enabled once `is_built`; warnings are allowed.
 
 **Diagram items**
@@ -446,14 +450,17 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
   ones of the surface (`BSpline_Surface.normals()`), so there are none of the viewer effects of §9.3. Strips finer than a pixel
   are gray (LE). A jump of the stripes is an edge, a kink a jump of the curvature, waves are ripples.
 
-- **Quality** – `Item_Solid_Quality` with `Solid_Quality_Artist`: deviation of upper and lower side along the span, the range
-  being fine in green, sections and messages. Switched on after *Generate*. Needs no OpenGL.
+- **Deviation** – `Item_Solid_Deviation` with `Solid_Quality_Artist`: deviation of upper and lower side along the span, the range
+  being fine in green, sections and messages. A smaller **child item** below the 3D solid, only shown on request by a checkbox in
+  *Quality* (pattern of "Delta to reference planform" in Aero Analysis). The request is kept for the next solids; without a
+  solid the item is hidden. Needs no OpenGL.
 
 **Planned**
 - **3D solid** – line toggles (LE / TE, sections, hinge line); color modes *deviation* (fit deviation per station) and *knot
   lines* (where the fit refined – no seams).
-- **CAD viewing hint** – `Diagram_Step.CAD_HINT`, not shown yet: a rough curvature view in CAD is a matter of the display mesh
-  ("High quality"), the exported surface is always the same (§9.3).
+
+**CAD viewing hint** – tooltip of the hint in *Export*: a rough curvature view in CAD is a matter of the display mesh ("High
+quality"), the exported surface is always the same (§9.3).
 
 ---
 

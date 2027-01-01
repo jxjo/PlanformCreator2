@@ -3055,7 +3055,7 @@ class Diagram_Wing (Diagram_Abstract):
     def export_stl (self):
         """ open export 3D wing to STL dialog """
 
-        dialog = Dialog_Export_STL (self.panel_export, self.wing, parentPos=(1.3,0.0), dialogPos=(0,1.2))  
+        dialog = Dialog_Export_STL (self.window(), self.wing, parentPos=(0.5,0.5), dialogPos=(0.5,0.5))  
         self._exec_dialog_3d (dialog)
 
 

@@ -53,14 +53,11 @@ def show_export_error (parent, title: str, error: Exception):
 
 
 
-class Dialog_Export_Airfoils (Dialog_Modal):
+class Dialog_Export_Abstract (Dialog_Modal):
     """ 
-    Dialog to export airfoils to a subdirectory
+    Superclass of the export dialogs - with the buttons Export and Cancel 
+    Export is the default button, so it's triggered by the Enter key
     """
-
-    _width  = 420
-
-    name = "Export Airfoils"
 
     def __init__ (self, *args, **kwargs): 
 
@@ -69,10 +66,39 @@ class Dialog_Export_Airfoils (Dialog_Modal):
 
         super().__init__ ( *args, **kwargs)
 
-        # connect dialog buttons
-        self._cancel_btn.clicked.connect  (self.close)
-        self._export_btn.clicked.connect (self._export_airfoils)
+        self._export_btn.setDefault (True)                      # not before - needs the button to be part of self
+        self._export_btn.clicked.connect (self._export)
+        self._cancel_btn.clicked.connect (self.close)
 
+
+    def _export (self, *_):
+        """ do the export and close self """
+        raise NotImplementedError
+
+
+    @override
+    def _button_box (self):
+        """ returns the QButtonBox with the buttons of self"""
+
+        buttonBox = QDialogButtonBox (QDialogButtonBox.StandardButton.Cancel)
+        self._cancel_btn = buttonBox.button (QDialogButtonBox.StandardButton.Cancel)
+
+        self._export_btn = QPushButton ("&Export", parent=self)
+        self._export_btn.setFixedWidth (80)
+        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
+
+        return buttonBox 
+
+
+
+class Dialog_Export_Airfoils (Dialog_Export_Abstract):
+    """ 
+    Dialog to export airfoils to a subdirectory
+    """
+
+    _width  = 420
+
+    name = "Export Airfoils"
 
     @property
     def wing (self) -> Wing:
@@ -88,7 +114,7 @@ class Dialog_Export_Airfoils (Dialog_Modal):
 
         l = QGridLayout()
         r = 0 
-        Field  (l,r,0, width=250, lab= "To Directory", get=lambda:self.exporter_airfoils.export_dir)
+        Field  (l,r,0, width=250, lab="Directory", get=lambda:self.exporter_airfoils.export_dir)
         ToolButton(l, r,2, icon=Icon.OPEN, set=self._select_directory)
         r += 1
         CheckBox (l,r,1, colSpan=2, text= "Clear directory before export",
@@ -131,7 +157,8 @@ class Dialog_Export_Airfoils (Dialog_Modal):
             self.refresh()
 
 
-    def _export_airfoils (self, *_):
+    @override
+    def _export (self, *_):
         """ do export airfoils"""
 
         try:
@@ -152,26 +179,9 @@ class Dialog_Export_Airfoils (Dialog_Modal):
         self.refresh()
 
 
-    @override
-    def _button_box (self):
-        """ returns the QButtonBox with the buttons of self"""
-
-        buttons = QDialogButtonBox.StandardButton.Cancel
-        buttonBox = QDialogButtonBox(buttons)
-
-        self._cancel_btn  = buttonBox.button(QDialogButtonBox.StandardButton.Cancel)
-
-        self._export_btn = QPushButton ("&Export", parent=self)
-        self._export_btn.setFixedWidth (80)
-
-        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
-
-        return buttonBox 
-    
 
 
-
-class Dialog_Export_DXF (Dialog_Modal):
+class Dialog_Export_DXF (Dialog_Export_Abstract):
     """ 
     Dialog to export dxf including airfoils to a subdirectory
     """
@@ -179,18 +189,6 @@ class Dialog_Export_DXF (Dialog_Modal):
     _width  = 430
 
     name = "Export Planform as DXF"
-
-    def __init__ (self, *args, **kwargs): 
-
-        self._export_btn : QPushButton = None
-        self._cancel_btn : QPushButton = None 
-
-        super().__init__ ( *args, **kwargs)
-
-        # connect dialog buttons
-        self._cancel_btn.clicked.connect  (self.close)
-        self._export_btn.clicked.connect (self._export_dxf)
-
 
     @property
     def wing (self) -> Wing:
@@ -221,7 +219,7 @@ class Dialog_Export_DXF (Dialog_Modal):
               get=lambda: self._dxf_filename, set=self._set_dxf_filename,
               toolTip="Enter a file name; .dxf is added automatically if omitted.")
         r += 1
-        Field  (l,r,0, width=250, lab= "To Directory", get=lambda:self.exporter_dxf.export_dir)
+        Field  (l,r,0, width=250, lab="Directory", get=lambda:self.exporter_dxf.export_dir)
         ToolButton(l, r,2, icon=Icon.OPEN, set=self._select_directory)
         r += 1
         CheckBox (l,r,1, colSpan=2, text= "Clear directory before export",
@@ -346,7 +344,8 @@ class Dialog_Export_DXF (Dialog_Modal):
             self.refresh()
 
 
-    def _export_dxf (self, *_):
+    @override
+    def _export (self, *_):
         """ do export dxf"""
 
         try:
@@ -384,26 +383,9 @@ class Dialog_Export_DXF (Dialog_Modal):
         self.refresh()
 
 
-    @override
-    def _button_box (self):
-        """ returns the QButtonBox with the buttons of self"""
-
-        buttons = QDialogButtonBox.StandardButton.Cancel
-        buttonBox = QDialogButtonBox(buttons)
-
-        self._cancel_btn  = buttonBox.button(QDialogButtonBox.StandardButton.Cancel)
-
-        self._export_btn = QPushButton ("&Export", parent=self)
-        self._export_btn.setFixedWidth (80)
-
-        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
-
-        return buttonBox 
-    
 
 
-
-class Dialog_Export_Xflr5 (Dialog_Modal):
+class Dialog_Export_Xflr5 (Dialog_Export_Abstract):
     """ 
     Dialog to export xflr5 xml including airfoils to a subdirectory
     """
@@ -417,18 +399,6 @@ class Dialog_Export_Xflr5 (Dialog_Modal):
                            "The involved airfoils will be exported as well into the same directory.")
     _help_link = "https://github.com/jxjo/PlanformCreator2/blob/main/doc/PC2_export_to_Xflr5.md"
     _help_link_label = "how to use the export in Xflr5"
-
-    def __init__ (self, *args, **kwargs): 
-
-        self._export_btn : QPushButton = None
-        self._cancel_btn : QPushButton = None 
-
-        super().__init__ ( *args, **kwargs)
-
-        # connect dialog buttons
-        self._cancel_btn.clicked.connect  (self.close)
-        self._export_btn.clicked.connect (self._export_xml)
-
 
     @property
     def wing (self) -> Wing:
@@ -472,7 +442,7 @@ class Dialog_Export_Xflr5 (Dialog_Modal):
               set=lambda filename: setattr(self, "_output_filename", filename),
               toolTip="Enter a file name; .xml is added automatically if omitted.")
         r += 1 
-        Field    (l,r,0, width=250, lab="To Directory", get=lambda:self.xml_exporter.export_dir)
+        Field    (l,r,0, width=250, lab="Directory", get=lambda:self.xml_exporter.export_dir)
         ToolButton(l,r,2, icon=Icon.OPEN, set=self._select_directory)
         r += 1
         CheckBox (l,r,1, colSpan=2, text= "Clear directory before export",
@@ -511,7 +481,8 @@ class Dialog_Export_Xflr5 (Dialog_Modal):
             self.refresh()
 
 
-    def _export_xml (self, *_):
+    @override
+    def _export (self, *_):
         """Export the XML definition and airfoils."""
 
         try:
@@ -538,23 +509,6 @@ class Dialog_Export_Xflr5 (Dialog_Modal):
         self.refresh()
 
 
-    @override
-    def _button_box (self):
-        """ returns the QButtonBox with the buttons of self"""
-
-        buttons = QDialogButtonBox.StandardButton.Cancel
-        buttonBox = QDialogButtonBox(buttons)
-
-        self._cancel_btn  = buttonBox.button(QDialogButtonBox.StandardButton.Cancel)
-
-        self._export_btn = QPushButton ("&Export", parent=self)
-        self._export_btn.setFixedWidth (80)
-
-        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
-
-        return buttonBox 
-    
-
 
 
 class Dialog_Export_Flow5 (Dialog_Export_Xflr5):
@@ -578,7 +532,7 @@ class Dialog_Export_Flow5 (Dialog_Export_Xflr5):
 
 
 
-class Dialog_Export_FLZ (Dialog_Modal):
+class Dialog_Export_FLZ (Dialog_Export_Abstract):
     """ 
     Dialog to export FLZ vortex file to a subdirectory
     """
@@ -586,18 +540,6 @@ class Dialog_Export_FLZ (Dialog_Modal):
     _width  = 430
 
     name = "Export Paneled Planform to FLZ vortex"
-
-    def __init__ (self, *args, **kwargs): 
-
-        self._export_btn : QPushButton = None
-        self._cancel_btn : QPushButton = None 
-
-        super().__init__ ( *args, **kwargs)
-
-        # connect dialog buttons
-        self._cancel_btn.clicked.connect  (self.close)
-        self._export_btn.clicked.connect (self._export_flz)
-
 
     @property
     def wing (self) -> Wing:
@@ -630,7 +572,7 @@ class Dialog_Export_FLZ (Dialog_Modal):
               set=lambda filename: setattr(self, "_output_filename", filename),
               toolTip="Enter a file name; .flz is added automatically if omitted.")
         r += 1 
-        Field    (l,r,0, width=250, lab= "To Directory", get=lambda:self.exporter_flz.export_dir)
+        Field    (l,r,0, width=250, lab="Directory", get=lambda:self.exporter_flz.export_dir)
         ToolButton(l,r,2, icon=Icon.OPEN, set=self._select_directory)
         r += 1
         SpaceR   (l, r, stretch=0, height=15) 
@@ -654,7 +596,8 @@ class Dialog_Export_FLZ (Dialog_Modal):
             self.refresh()
 
 
-    def _export_flz (self, *_):
+    @override
+    def _export (self, *_):
         """ do export flz"""
 
         try:
@@ -680,30 +623,22 @@ class Dialog_Export_FLZ (Dialog_Modal):
         self.refresh()
 
 
-    @override
-    def _button_box (self):
-        """ returns the QButtonBox with the buttons of self"""
 
-        buttons = QDialogButtonBox.StandardButton.Cancel
-        buttonBox = QDialogButtonBox(buttons)
 
-        self._cancel_btn  = buttonBox.button(QDialogButtonBox.StandardButton.Cancel)
+# window flags of a resizable dialog - its diagram area grows
 
-        self._export_btn = QPushButton ("&Export", parent=self)
-        self._export_btn.setFixedWidth (80)
-
-        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
-
-        return buttonBox 
+RESIZABLE_FLAGS = (Qt.WindowType.Dialog | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint |
+                   Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowCloseButtonHint | 
+                   Qt.WindowType.WindowMaximizeButtonHint)
 
 
 
-class Dialog_Export_STL (Dialog_Modal):
+class Dialog_Export_STL (Dialog_Export_Abstract):
     """ 
     Dialog to export the 3D wing as STL file to a subdirectory
     """
 
-    _width  = 430
+    _width  = 450
 
     name = "Export 3D Wing as STL"
 
@@ -748,19 +683,18 @@ class Dialog_Export_STL (Dialog_Modal):
 
     def __init__ (self, *args, **kwargs): 
 
-        self._export_btn : QPushButton = None
-        self._cancel_btn : QPushButton = None 
         self._diagram    : Dialog_Export_STL.Diagram_STL | None = None
         self._preview_key = None                                # options shown in the preview
 
-        if Diagram_Item_3D.check_ready():
-            self._width = 880                                   # room for the preview
+        if Diagram_Item_3D.check_ready():                       # room for the preview - which grows with the dialog
+            self._width  = (1100, None)
+            self._height = (560, None)
+            kwargs.update (flags=RESIZABLE_FLAGS, close_button_only=False)
 
         super().__init__ ( *args, **kwargs)
 
-        # connect dialog buttons
-        self._cancel_btn.clicked.connect  (self.close)
-        self._export_btn.clicked.connect (self._export_stl)
+        if self._diagram is not None:                           # preview up to the edge - like Dialog_Export_STEP
+            self._panel.layout().setContentsMargins (QMargins(20, 0, 0, 0))
 
 
     @property
@@ -775,28 +709,16 @@ class Dialog_Export_STL (Dialog_Modal):
 
     def _init_layout(self) -> QLayout:
 
-        l = QGridLayout()
         self._stl_filename = self.exporter_stl.stl_filename
+
+        l = QGridLayout()
         r = 0 
         Label  (l,r,0, colSpan=5, style=style.COMMENT, height=40,
-                get="The surface of the 3D wing is written as binary STL file.")
+                get="Write the surface as binary STL file.")
         r += 1
-        SpaceR (l, r, height=5, stretch=0) 
+        SpaceR (l, r, height=10, stretch=0) 
         r += 1
-        Field  (l,r,0, width=250, lab="File Name",
-                get=lambda: self._stl_filename,
-                set=lambda filename: setattr(self, "_stl_filename", filename),
-                toolTip="Enter a file name; .stl is added automatically if omitted.")
-        r += 1
-        Field  (l,r,0, width=250, lab="To Directory", get=lambda:self.exporter_stl.export_dir)
-        ToolButton(l,r,2, icon=Icon.OPEN, set=self._select_directory)
-        r += 1
-        CheckBox (l,r,1, colSpan=2, text="Clear directory before export",
-                  obj=self.exporter_stl, prop=Exporter_STL.clear_export_dir)
 
-        r += 1
-        SpaceR (l, r, stretch=0, height=15) 
-        r += 1
         Label    (l,r,0, get="Unit")
         ComboBox (l,r,1, width=80, options=list(Exporter_STL.UNITS),
                   get=lambda: self.exporter_stl.unit, set=self.exporter_stl.set_unit)
@@ -813,9 +735,26 @@ class Dialog_Export_STL (Dialog_Modal):
         CheckBox (l,r,0, colSpan=4, text="Fine mesh",
                   obj=self.exporter_stl, prop=Exporter_STL.fine_mesh,
                   toolTip="Use a finer surface mesh than in the 3D view - larger file.")
+        r += 1
+        SpaceR (l, r, stretch=5, height=15) 
+        r += 1
+        Field  (l,r,0, width=180, lab="File Name",
+                get=lambda: self._stl_filename,
+                set=lambda filename: setattr(self, "_stl_filename", filename),
+                toolTip="Enter a file name; .stl is added automatically if omitted.")
+        r += 1
+        Field  (l,r,0, width=180, lab="Directory", get=lambda:self.exporter_stl.export_dir)
+        ToolButton(l,r,2, icon=Icon.OPEN, set=self._select_directory)
+        r += 1
+        CheckBox (l,r,1, colSpan=2, text="Clear directory before export",
+                  obj=self.exporter_stl, prop=Exporter_STL.clear_export_dir)
 
-        l.setColumnMinimumWidth (0,95)
-        l.setColumnStretch (4, 5)
+        r += 1
+        SpaceR (l, r, stretch=0, height=30) 
+
+        l.setColumnMinimumWidth (0,70)
+        l.setColumnMinimumWidth (3,10)
+        l.setColumnStretch (4, 1)
 
         # 3D preview to the right of the options
 
@@ -826,6 +765,7 @@ class Dialog_Export_STL (Dialog_Modal):
                 self._preview_key = self._options_key()
                 l.addWidget (diagram, 0, 5, r + 1, 1)
                 l.setColumnStretch (4, 0)
+                l.setColumnMinimumWidth (5,320)
                 l.setColumnStretch (5, 1)
 
         return l
@@ -847,7 +787,8 @@ class Dialog_Export_STL (Dialog_Modal):
             self.refresh()
 
 
-    def _export_stl (self, *_):
+    @override
+    def _export (self, *_):
         """ do export stl"""
 
         try:
@@ -878,26 +819,9 @@ class Dialog_Export_STL (Dialog_Modal):
             self._diagram.replot (refit=unit_changed)
 
 
-    @override
-    def _button_box (self):
-        """ returns the QButtonBox with the buttons of self"""
-
-        buttons = QDialogButtonBox.StandardButton.Cancel
-        buttonBox = QDialogButtonBox(buttons)
-
-        self._cancel_btn  = buttonBox.button(QDialogButtonBox.StandardButton.Cancel)
-
-        self._export_btn = QPushButton ("&Export", parent=self)
-        self._export_btn.setFixedWidth (80)
-
-        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
-
-        return buttonBox 
 
 
-
-
-class Dialog_Export_STEP (Dialog_Modal):
+class Dialog_Export_STEP (Dialog_Export_Abstract):
     """ 
     Dialog to build the smooth closed solid of the wing and to export it as STEP file (mold making) - design §8.4
 
@@ -912,23 +836,14 @@ class Dialog_Export_STEP (Dialog_Modal):
 
     def __init__ (self, *args, **kwargs): 
 
-        self._export_btn   : QPushButton = None
-        self._close_btn    : QPushButton = None 
         self._diagram      : Diagram_Step | None = None
 
-        # resizable - the diagram area grows
-        flags = (Qt.WindowType.Dialog | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint |
-                 Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowCloseButtonHint | 
-                 Qt.WindowType.WindowMaximizeButtonHint)
-
-        super().__init__ ( *args, flags=flags, close_button_only=False, **kwargs)
+        super().__init__ ( *args, flags=RESIZABLE_FLAGS, close_button_only=False, **kwargs)
 
         l = self._panel.layout()
         l.setContentsMargins(QMargins(0, 0, 0, 0))
 
-        # connect dialog buttons and the state of the diagram 
-        self._close_btn.clicked.connect  (self.close)
-        self._export_btn.clicked.connect (self._export_step)
+        # connect the state of the diagram 
         self._diagram.sig_state_changed.connect (self._refresh_buttons)
         self._refresh_buttons ()
 
@@ -961,11 +876,13 @@ class Dialog_Export_STEP (Dialog_Modal):
 
 
     def _refresh_buttons (self):
-        """ enable Export if the solid is built """
+        """ enable Export if the solid is built - until then Generate is the default button """
         self._export_btn.setEnabled (self._diagram.is_exportable)
+        self._export_btn.setDefault (self._diagram.is_exportable)
 
 
-    def _export_step (self, *_):
+    @override
+    def _export (self, *_):
         """ write the built solid of the diagram to the STEP file """
 
         exporter_step = self._diagram.exporter_step
@@ -987,21 +904,6 @@ class Dialog_Export_STEP (Dialog_Modal):
 
         self.close()
         self._toast_message(f"{filename} exported to {exporter_step.export_dir}")
-
-
-    @override
-    def _button_box (self):
-        """ returns the QButtonBox with the buttons of self"""
-
-        buttonBox = QDialogButtonBox (QDialogButtonBox.StandardButton.Close)
-        self._close_btn = buttonBox.button (QDialogButtonBox.StandardButton.Close)
-
-        self._export_btn = QPushButton ("&Export", parent=self)
-        self._export_btn.setFixedWidth (80)
-
-        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
-
-        return buttonBox 
 
 
 
@@ -1027,6 +929,7 @@ class Dialog_Rename (Dialog_Modal):
         # connect dialog buttons
         self._cancel_btn.clicked.connect  (self.close)
         self._rename_btn.clicked.connect (self._rename_planform)
+        self._rename_btn.setDefault (True)                      # triggered by the Enter key
 
 
     @property

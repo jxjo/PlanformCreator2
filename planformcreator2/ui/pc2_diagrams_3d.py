@@ -16,7 +16,7 @@ from airfoileditor.base.artist          import Artist, Text_Button
 from airfoileditor.base.diagram         import Diagram, Diagram_Item
 from airfoileditor.base.panels          import Container_Panel, Edit_Panel
 from airfoileditor.base.widgets         import (Button, CheckBox, Field, FieldF, Icon, Label, SpaceR, ToolButton,
-                                                button_style, style)
+                                                button_style, size, style)
 
 from ..app_model import App_Model
 from ..model.VLM_wing import VLM_Wing
@@ -241,7 +241,12 @@ class Diagram_Item_3D(Diagram_Item):
         self.gl_view.setVisible(visible)
 
         if visible and self._refit_args is not None and self._fit_size != self._gl_size():
-            self.setup_viewRange(*self._refit_args)     # fit was made for another size - e.g. while hidden
+            self._refit()                               # fit was made for another size - e.g. while hidden
+
+
+    def _refit(self) -> None:
+        """Repeat the last automatic fit for a new size of the GL view."""
+        self.setup_viewRange(*self._refit_args)
 
 
     def setVisible(self, visible: bool) -> None:
@@ -804,8 +809,9 @@ class Item_Wing_STL_3d(Diagram_Item_3D):
     def __init__(self, *args, **kwargs):
 
         self._stl_artist : Wing_STL_Artist_3d | None = None
-        self._close_up   = False                        # fit to the root region
-        self._first_fit  = True                         # the first fit is a close-up
+        self._close_up    = False                       # fit to the root region
+        self._in_close_up = False                       # the last fit was a close-up
+        self._first_fit   = True                        # the first fit is a close-up
         super().__init__(*args, **kwargs)
 
         self.setContentsMargins(0, 50, 0, 20)           # title and subtitle above and buttons below the GL view
@@ -831,7 +837,8 @@ class Item_Wing_STL_3d(Diagram_Item_3D):
         super().setup_viewRange(elevation, azimuth, fov)
         if self._close_up and self.data_bounds is not None:
             self._first_fit = False
-        self._close_up = False
+        self._in_close_up = self._close_up
+        self._close_up    = False
 
 
     def refit_close_up(self) -> None:
@@ -839,7 +846,17 @@ class Item_Wing_STL_3d(Diagram_Item_3D):
         opts = self.gl_view.opts
         self._close_up = True
         super().setup_viewRange(opts["elevation"], opts["azimuth"], opts["fov"])
-        self._close_up = False
+        self._in_close_up = True
+        self._close_up    = False
+
+
+    @override
+    def _refit(self) -> None:
+        """New size of the GL view - stay in the close-up."""
+        if self._in_close_up:
+            self.refit_close_up()
+        else:
+            super()._refit()
 
 
     def _settings(self) -> dict:
@@ -921,10 +938,8 @@ class Item_Wing_Solid_3d(Diagram_Item_3D):
 
 
     def set_show_zebra(self, value: bool) -> None:
-        """Switch the zebra stripes on or off - shows self if needed."""
+        """Switch the zebra stripes on or off."""
         self._solid_artist.set_show_zebra(value)
-        if value and not self.show:
-            self.set_show(True)
 
 
     @override
@@ -1004,11 +1019,14 @@ class Item_Planform_Check (Diagram_Item):
 
 
 
-class Item_Solid_Quality (Diagram_Item):
-    """ Quality of the built solid along the span - deviation from PC2's strak """
+class Item_Solid_Deviation (Diagram_Item):
+    """ 
+    Deviation of the built solid from PC2's strak along the span
+    This item is a child of the 3D solid - shown on request (like Item_VLM_Polar_Delta) 
+    """
 
-    name         = "Quality"
-    title        = "Deviation from design"
+    name         = "Deviation"
+    title        = "Deviation from design - positive is outwards"
     subtitle     = None
 
     min_height   = 150 
@@ -1027,9 +1045,8 @@ class Item_Solid_Quality (Diagram_Item):
 
     @override
     def plot_title(self, **kwargs):
-        """ title with a hint - or the state if not generated """
-        subtitle = "Largest distance along the chord - positive is outwards" if self.solid.quality else "Not generated yet"
-        super().plot_title (subtitle=subtitle, **kwargs)
+        """ small title as self is a child item """
+        super().plot_title (title_size=Artist.SIZE_NORMAL, **kwargs)
 
 
     @override
@@ -1075,7 +1092,8 @@ class Diagram_Step (Diagram):
     Diagram to build the smooth closed solid of the wing and to export it as STEP file (mold making) - design §8.4
 
         - view panel: the panels Pre-Check, Solid Wing, Quality and Export 
-        - items:      the planform with the check results, the quality and - if OpenGL is available - the 3D solid
+        - items:      the planform with the check results, the 3D solid - if OpenGL is available - and as its
+                      child the deviation from the design
 
     The Pre-Check runs when self is shown and again after a parameter of the solid changed, 
     Generate builds the solid. 
@@ -1089,8 +1107,13 @@ class Diagram_Step (Diagram):
     VIEW_PANEL_WIDTH = 300
     HELP_WIDTH       = 235                                      # width of the help text in a panel
 
-    CAD_HINT         = "Rough curvature view in CAD? Use 'High quality'."
-    CAD_HINT_TOOLTIP = ("Curvature or zebra analysis in your CAD program: if the colors look stepped or rough,\n"
+    # hints for users who don't export a wing that often
+
+    HINT_PRE_CHECK   = "Is the wing ready to become a solid?"
+    HINT_GENERATE    = "Build a closed, smooth body - e.g. for molds."
+    HINT_QUALITY     = "Is the solid smooth and close to your design?"
+    HINT_EXPORT      = "Write the solid as STEP file for your CAD."
+    HINT_EXPORT_TIP  = ("Curvature or zebra analysis in your CAD program: if the colors look stepped or rough,\n"
                         "switch the analysis to 'High quality' or a finer display mesh -\n"
                         "e.g. Fusion: 'High Quality' in the curvature map, Rhino: 'Adjust mesh...' in the zebra analysis.\n\n"
                         "This only changes how the CAD program displays the surface -\n"
@@ -1104,12 +1127,17 @@ class Diagram_Step (Diagram):
 
         self._item_planform    : Item_Planform_Check | None = None
         self._item_solid       : Item_Wing_Solid_3d | None  = None     # None if no OpenGL
-        self._item_quality     : Item_Solid_Quality | None  = None
+        self._item_deviation   : Item_Solid_Deviation | None = None
         self._panel_pre_check  : Edit_Panel | None = None
         self._panel_generate   : Edit_Panel | None = None
         self._panel_quality    : Edit_Panel | None = None
         self._panel_export     : Edit_Panel | None = None
 
+        self._show_quality     = False                              # Quality is switched on ...
+        self._show_deviation   = False                              # ... and its views requested by the user
+        self._show_zebra       = False
+
+        self._was_shown        = False                              # self was already shown
         self._is_running       = False                              # the solid is being built
         self._pre_check_queued = False                              # Pre-Check is waiting for its timer
         self._step_filename    = ""
@@ -1151,20 +1179,68 @@ class Diagram_Step (Diagram):
 
     @override
     def create_diagram_items (self):
-        """ create the planform, the quality and - if 3D is available - the solid item """
+        """ create the planform, the solid - if 3D is available - and the deviation as child item """
 
         self._item_planform = Item_Planform_Check (self, lambda: self.wing, solid_fn=lambda: self.solid)
-        self._add_item (self._item_planform, 0, 0, rowStretch=1)
+        self._add_item (self._item_planform, 0, 0, rowStretch=4)
 
         if Diagram_Item_3D.check_ready():
             try:
                 self._item_solid = Item_Wing_Solid_3d (self, lambda: self.solid, show=False)
-                self._add_item (self._item_solid, 1, 0, rowStretch=1)
+                self._add_item (self._item_solid, 1, 0, rowStretch=4)
             except RuntimeError as error:
                 logger.warning (f"Solid preview unavailable: {error}")
 
-        self._item_quality = Item_Solid_Quality (self, lambda: self.wing, solid_fn=lambda: self.solid, show=False)
-        self._add_item (self._item_quality, 2, 0, rowStretch=1)
+        self._item_deviation = Item_Solid_Deviation (self, lambda: self.wing, solid_fn=lambda: self.solid, show=False)
+        self._add_item (self._item_deviation, 2, 0, rowStretch=2)
+
+
+    # ----- quality views - shown on request --------------------------------
+
+
+    @property
+    def show_quality (self) -> bool:
+        """ Quality is switched on """
+        return self._show_quality
+
+    def set_show_quality (self, aBool : bool):
+        """ switch Quality on/off - with the views requested """
+        self._show_quality = aBool is True
+        self._update_quality_views ()
+
+
+    @property
+    def show_deviation (self) -> bool:
+        """ show the diagram with the deviation from the design """
+        return self._show_deviation
+
+    def set_show_deviation (self, aBool : bool):
+        """ show the deviation diagram - also for the next solids """
+        self._show_deviation = aBool is True
+        self._update_quality_views ()
+
+
+    @property
+    def show_zebra (self) -> bool:
+        """ show zebra stripes on the 3D solid """
+        return self._show_zebra
+
+    def set_show_zebra (self, aBool : bool):
+        """ show zebra stripes - also for the next solids """
+        self._show_zebra = aBool is True
+        self._update_quality_views ()
+        if self._show_zebra and not self._item_solid.show:
+            self.panel_generate.set_switched_on (True)
+
+
+    def _update_quality_views (self):
+        """ show the views requested - the deviation only if there is a solid """
+
+        show = self._show_quality and self._show_deviation and self.solid.quality is not None
+        if show != self._item_deviation.show:
+            self._item_deviation.set_show (show)
+        if self._item_solid is not None:
+            self._item_solid.set_show_zebra (self._show_quality and self._show_zebra)
 
 
     @override
@@ -1197,9 +1273,11 @@ class Diagram_Step (Diagram):
         if self._panel_pre_check is None:
 
             l = QGridLayout()
+            Label (l,0,0, get=self.HINT_PRE_CHECK, style=style.COMMENT,     # replaced by the help if there are problems
+                   hide=lambda: bool (self._help_text (self.solid.pre_check_messages)))
             l.addWidget (self._create_result_widget (text     = self._pre_check_text,
                                                      show     = lambda: self.solid.is_pre_checked,
-                                                     messages = lambda: self.solid.pre_check_messages), 0, 0)
+                                                     messages = lambda: self.solid.pre_check_messages), 1, 0)
 
             self._panel_pre_check = Edit_Panel (title="Pre-Check", layout=l, auto_height=True,
                                                 switchable=True, 
@@ -1219,6 +1297,8 @@ class Diagram_Step (Diagram):
 
             l = QGridLayout()
             r = 0
+            Label  (l,r,0, colSpan=3, get=self.HINT_GENERATE, style=style.COMMENT)
+            r += 1
             FieldF (l,r,0, lab="TE thickness", width=70, unit="mm", step=0.1, dec=1, lim=Exporter_STEP.TE_GAP_RANGE,
                     obj=lambda: self.exporter_step, prop=Exporter_STEP.te_gap,
                     toolTip="Absolute thickness of the trailing edge - constant up to the tip.\n"
@@ -1245,7 +1325,7 @@ class Diagram_Step (Diagram):
             SpaceR (l, r, height=10, stretch=0)
             r += 1
             Button (l,r,0, text="Generate", width=100, set=self.run_generate, 
-                    button_style=button_style.PRIMARY,
+                    button_style=lambda: button_style.SECONDARY if self.solid.is_built else button_style.PRIMARY,
                     disable=lambda: not self.solid.is_pre_check_ok or self.solid.is_built or self.is_running,
                     toolTip="Build the solid - span stations, span fit and B-rep - and assess its quality")
             r += 1
@@ -1253,10 +1333,6 @@ class Diagram_Step (Diagram):
             l.addWidget (self._create_result_widget (text     = self._generate_text,
                                                      show     = lambda: bool (self._generate_text()),
                                                      messages = lambda: self.solid.build_messages), r, 0, 1, -1)
-
-            # r += 1
-            # Label  (l,r,1, colSpan=3, get=self.CAD_HINT, style=style.COMMENT, toolTip=self.CAD_HINT_TOOLTIP,
-            #         wordWrap=True, height=(None, None))
 
             item = self._item_solid
             if item is not None:
@@ -1270,26 +1346,28 @@ class Diagram_Step (Diagram):
 
     @property
     def panel_quality (self) -> Edit_Panel:
-        """ panel with the quality of the built solid - switches the quality item """
+        """ panel with the quality of the built solid - its views are shown on request """
 
         if self._panel_quality is None:
 
             l = QGridLayout()
             r = 0
+            Label (l,r,0, get=self.HINT_QUALITY, style=style.COMMENT,       # replaced by the help if there are problems
+                   hide=lambda: bool (self._help_text (self.solid.quality_messages)))
+            r += 1
             l.addWidget (self._create_result_widget (text     = self._quality_text,
                                                      show     = lambda: self.solid.is_built,
                                                      messages = lambda: self.solid.quality_messages), r, 0)
             r += 1
-            Label (l,r,0, get=self._le_radius_text, style=style.COMMENT, hide=lambda: self.solid.quality is None,
-                   toolTip="Radius of the leading edge at root and tip -\n"
-                           "the smallest radius a cutter has to reach in the mold")
-            r += 1
-            Label (l,r,0, get=self._parting_text, style=style.COMMENT, hide=lambda: self.solid.quality is None,
-                   toolTip="Leading and trailing edge, where the halves of a mold are parted.\n"
+            Label (l,r,0, height=52, get=self._quality_values_text, style=style.COMMENT, 
+                   hide=lambda: self.solid.quality is None,
+                   toolTip="Deviation: largest distance of the solid from your design, normal to the surface. Up to 0.1 mm is fine.\n\n"
+                           "LE radius: the smallest radius a cutter has to reach in the mold.\n\n"
+                           "Parting line: leading and trailing edge, where the halves of a mold are parted.\n"
                            "They are in a plane if the wing has no twist. Dihedral isn't taken into account.")
             r += 1
             CheckBox (l,r,0, text="Zebra stripes", 
-                      obj=lambda: self._item_solid, prop=Item_Wing_Solid_3d.show_zebra,
+                      get=lambda: self.show_zebra, set=self.set_show_zebra,
                       hide=lambda: self._item_solid is None or not self.solid.is_built,
                       toolTip="Reflections of light strips on the surface to check its smoothness.\n"
                               "Rotate the wing - the stripes should flow evenly over the surface:\n\n"
@@ -1297,11 +1375,16 @@ class Diagram_Step (Diagram):
                               "- stripes have a kink: the curvature changes abruptly\n"
                               "- stripes are wavy: the surface has ripples")
             r += 1
+            CheckBox (l,r,0, text="Deviation from design", fontSize=size.HEADER_SMALL,
+                      get=lambda: self.show_deviation, set=self.set_show_deviation,
+                      hide=lambda: self.solid.quality is None,
+                      toolTip="Show a diagram with the deviation of upper and lower side along the span.")
+            r += 1
             Label (l,r,0, get="Not generated yet", style=style.COMMENT, hide=lambda: self.solid.is_built)
 
             self._panel_quality = Edit_Panel (title="Quality", layout=l, auto_height=True, switchable=True,
-                                              switched_on=lambda: self._item_quality.show,
-                                              on_switched=self._item_quality.set_show)
+                                              switched_on=lambda: self.show_quality,
+                                              on_switched=self.set_show_quality)
         return self._panel_quality
 
 
@@ -1315,24 +1398,31 @@ class Diagram_Step (Diagram):
 
             l = QGridLayout()
             r = 0
-            Field  (l,r,0, lab="File Name", width=180, colSpan=2,
-                    get=lambda: self._step_filename, set=self.set_step_filename,
-                    toolTip="Enter a file name; .step is added automatically if omitted.")
+            Label    (l,r,0, colSpan=4, get=self.HINT_EXPORT, style=style.COMMENT, toolTip=self.HINT_EXPORT_TIP)
             r += 1
-            Field  (l,r,0, lab="Directory", width=180, colSpan=2, get=lambda: self.exporter_step.export_dir)
-            ToolButton (l,r,3, icon=Icon.OPEN, set=self._select_directory)
-            r += 1
-            CheckBox (l,r,1, colSpan=3, text="Full wing",
+            CheckBox (l,r,0, colSpan=3, text="Full wing",
                       obj=lambda: self.exporter_step, prop=Exporter_STEP.full_wing,
                       toolTip="Export both wing halves as two solids.")
             r += 1
-            CheckBox (l,r,1, colSpan=3, text="Include fuselage gap",
+            CheckBox (l,r,0, colSpan=3, text="Include fuselage gap",
                       obj=lambda: self.exporter_step, prop=Exporter_STEP.fuselage,
                       disable=lambda: not self.exporter_step.full_wing or self.wing.fuselage_width <= 0,
                       toolTip="Move the wing halves apart by the fuselage width.")
-
+            r += 1
+            SpaceR (l, r, stretch=0, height=10)
+            r += 1
+            Field  (l,r,0, lab="File Name", width=160, 
+                    get=lambda: self._step_filename, set=self.set_step_filename,
+                    toolTip="Enter a file name; .step is added automatically if omitted.")
+            r += 1
+            Field  (l,r,0, lab="Directory", width=160,  
+                    get=lambda: self.exporter_step.export_dir)
+            ToolButton (l,r,3, icon=Icon.OPEN, set=self._select_directory)
+            r += 1
+            SpaceR (l, r, stretch=0, height=10)
             l.setColumnMinimumWidth (0, 70)
-            l.setColumnStretch (2, 1)
+            # l.setColumnMinimumWidth (2, 5)
+            l.setColumnStretch (1, 1)
 
             self._panel_export = Edit_Panel (title="Export", layout=l, auto_height=True, 
                                              switched_on=False, 
@@ -1423,25 +1513,21 @@ class Diagram_Step (Diagram):
 
 
     def _quality_text (self) -> str:
-        """ result of the quality assessment - the values are shown in the diagram """
+        """ result of the quality assessment """
         if self.solid.quality is None:
             return "Quality couldn't be assessed"
         return self._warnings_text (self.solid.quality_messages) or "Solid matches your design"
 
 
-    def _le_radius_text (self) -> str:
-        """ LE radius at root and tip """
+    def _quality_values_text (self) -> str:
+        """ max. deviation, LE radius and parting line of a mold - a line for each """
         quality = self.solid.quality
         if quality is None:
             return ""
-        return f"LE radius {quality.le_radius[0]:.1f} mm at root, {quality.le_radius[-1]:.2f} mm at tip"
-
-
-    def _parting_text (self) -> str:
-        """ is the parting line of a mold flat? """
-        if self.solid.parting_z < 0.01:
-            return "Parting line is flat"
-        return f"Parting line isn't flat - {self.solid.parting_z:.1f} mm by twist"
+        parting = "is flat" if self.solid.parting_z < 0.01 else f"isn't flat - {self.solid.parting_z:.1f} mm by twist"
+        return (f"Deviation max. {quality.dev_max:.2f} mm at y = {quality.dev_max_at:.0f} mm\n"
+                f"LE radius {quality.le_radius[0]:.1f} mm at root, {quality.le_radius[-1]:.2f} mm at tip\n"
+                f"Parting line {parting}")
 
 
     # ----- build ------------------------------------------------------------
@@ -1453,7 +1539,11 @@ class Diagram_Step (Diagram):
         self._pre_check_queued = False
         self.solid.pre_check ()
         self.refresh_all ()
+        self._switch_panels_pre_checked ()
 
+
+    def _switch_panels_pre_checked (self):
+        """ switch on the panel needed after the Pre-Check """
         if self.solid.is_pre_check_ok:
             self.panel_generate.set_switched_on (True)
         else:
@@ -1474,11 +1564,17 @@ class Diagram_Step (Diagram):
             QApplication.restoreOverrideCursor ()
 
         self.refresh_all ()
+        self._switch_panels_generated ()
 
-        # the planform with the check results is not needed anymore - but to locate an error
 
-        self.panel_pre_check.set_switched_on (not self.solid.is_built)
+    def _switch_panels_generated (self):
+        """ switch the panels after Generate """
+
+        # the planform with the check results is not needed anymore - but to locate an error or without 3D
+
+        self.panel_pre_check.set_switched_on (not self.solid.is_built or self._item_solid is None)
         self.panel_quality.set_switched_on   (self.solid.is_built)
+        self.panel_export.set_switched_on    (self.solid.is_built)
 
 
     def _queue_pre_check (self, delay : int):
@@ -1500,6 +1596,7 @@ class Diagram_Step (Diagram):
 
     def refresh_all (self):
         """ refresh panels and diagram items """
+        self._update_quality_views ()
         self.refresh (also_viewRange=False)
         self.sig_state_changed.emit ()
 
@@ -1510,6 +1607,11 @@ class Diagram_Step (Diagram):
         super().showEvent (ev)
         if not self.solid.is_pre_checked and not self.is_running:
             self._queue_pre_check (100)
+        elif not self._was_shown:                               # dialog opened again - with the former solid
+            self._switch_panels_pre_checked ()
+            if self.solid.is_built:
+                self._switch_panels_generated ()
+        self._was_shown = True
 
 
     def _on_widget_changed (self, *_):

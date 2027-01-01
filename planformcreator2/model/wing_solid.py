@@ -895,9 +895,8 @@ class Wing_Solid:
         if dev > STRAK_DEV_WARN:
             or_linear = " - or switch off 'Smooth strak'" if self.fit_max_dev < dev / 2 else ""     # caused by smooth strak
             msgs.append (Solid_Message (Status.WARNING, "STRAK_DEV", f"deviation {dev:.2f} mm",
-                                        help=f"The solid deviates by more than {STRAK_DEV_WARN} mm from your design, as abrupt changes of the "
-                                             f"airfoil and corners of the outline are rounded. Use longer transitions or more similar "
-                                             f"airfoils{or_linear}.",
+                                        help=f"Abrupt changes of airfoil or outline are rounded by more than {STRAK_DEV_WARN} mm. "
+                                             f"Use longer transitions or more similar airfoils{or_linear}.",
                                         span_range=where))
         else:
             msgs.append (Solid_Message (Status.OK, "STRAK_DEV", f"deviation {dev:.2f} mm", span_range=where))
@@ -909,8 +908,8 @@ class Wing_Solid:
 
         if g2_max > LE_CURV_REL_WARN:
             msgs.append (Solid_Message (Status.WARNING, "LE_G2", f"LE curvature jump {g2_max:.0%}",
-                                        help="The LE curvature of upper and lower side differs between the sections. "
-                                             "Use more similar airfoils or a longer transition.",
+                                        help="The LE curvature of upper and lower side differs. "
+                                             "Use longer transitions or more similar airfoils.",
                                         span_range=(g2_at, g2_at)))
 
         self.le_g1_max = g1_max
