@@ -1,0 +1,49 @@
+{
+  "pc2_version": 2,
+  "wing_name": "Blended body",
+  "description": "Blended wing body, 16% reflexed root airfoil, corner in the outline - see test_wing_solid.py",
+  "fuselage_width": 50.0,
+  "airfoil_nick_prefix": "JX",
+  "airfoil_nick_base": 100,
+  "halfspan": 1200.0,
+  "chord_root": 600.0,
+  "sweep_angle": 0.0,
+  "chord_distribution": {
+    "chord_style": "Trapezoid"
+  },
+  "chord_reference": {
+    "px": [
+      0.0,
+      1.0
+    ],
+    "py": [
+      0.75,
+      0.75
+    ]
+  },
+  "wingSections": [
+    {
+      "xn": 0.0,
+      "cn": 1.0,
+      "flap_group": 1,
+      "dihedral": 0.0,
+      "airfoil": "${airfoils_dir}/bwb16.bez"
+    },
+    {
+      "xn": 0.3,
+      "cn": 0.45,
+      "flap_group": 1,
+      "airfoil": "${airfoils_dir}/mild.bez"
+    },
+    {
+      "xn": 1.0,
+      "cn": 0.25,
+      "flap_group": 1,
+      "airfoil": "${airfoils_dir}/slim.bez",
+      "twist": -4.0
+    }
+  ],
+  "flaps": {
+    "hinge_equal_ref_line": true
+  }
+}

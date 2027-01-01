@@ -8,6 +8,9 @@ Test wings in tests/test_solid:
     thick_root      - 10% root airfoil, reduced to JX-MT-100 at 150 mm - strak kink
     small_tip       - 1% tip chord - constant TE gap up to the tip, blended into a linear shear
     f3f_wing        - typical wing - 1500 mm, dihedral, sweep and 1 % tip chord
+    bow             - strongly curved reference line (banana), constant chord at the root
+    cambered        - undercambered airfoils, 12° twist
+    blended_body    - 16 % reflexed root airfoil, corner in the outline
     error_airfoils  - missing airfoil file, airfoil not Bezier, LE curvature upper / lower different
     error_dihedral  - dihedral 2° / 5° - kink at 600 mm
 """
@@ -25,10 +28,10 @@ import numpy as np
 from airfoileditor.base.spline              import Bezier
 from airfoileditor.model.airfoil            import Airfoil
 from planformcreator2.model.wing            import Wing
-from planformcreator2.model.wing_solid      import (Wing_Solid, Status, SPAN_FIT_TOL,
+from planformcreator2.model.wing_solid      import (Wing_Solid, Status, SPAN_FIT_TOL, STRAK_DEV_WARN,
                                                     TIP_FOLD_TOL, TIP_SHEAR_FROM, TIP_SHEAR_TO)
 from planformcreator2.model.wing_solid_geometry import (Airfoil_Solid, Station_Placement, bspline_basis,
-                                                        clamped_knots, mesh_volume)
+                                                        clamped_knots, mesh_volume, normal_distance)
 from planformcreator2.model.step_file       import Step_File, _real
 
 
@@ -139,6 +142,16 @@ class AirfoilSolidTests (unittest.TestCase):
         self.assertTrue (np.allclose (sheared.upper_cpoints[:2], thin.upper_cpoints[:2]))
 
 
+    def test_normal_distance (self):
+        """Positive is up, a shift normal to the chord is measured at the flat part of the side, none for the same shape."""
+        side = self.airfoil.upper_cpoints
+        self.assertTrue (np.allclose (normal_distance (side, side), 0.0))
+        dist = normal_distance (side, side + [0.0, 0.001])
+        self.assertTrue (np.all (dist >= -1e-12))
+        self.assertAlmostEqual (dist.max (), 0.001, delta=1e-5)
+        self.assertAlmostEqual (dist[0], 0.0)                                # LE - a shift along the vertical tangent
+
+
     def test_le_angle (self):
         self.assertAlmostEqual (self.airfoil.le_angle, 0.0)
         kinked = Airfoil_Solid (self.airfoil.upper_cpoints, [(0, 0), (0.01, -0.02), (0.4, -0.03), (1, -0.001)])
@@ -199,7 +212,7 @@ class WingSolidTests (unittest.TestCase):
         """Nothing to complain - also with different numbers of control points (simple_strak)."""
         for name, solid in self.solids.items ():
             with self.subTest (name):
-                self.assertEqual ([(m.code, m.status) for m in solid.messages], [("TIP_CHORD", Status.OK)])
+                self.assertEqual ([(m.code, m.status) for m in solid.messages], [("TIP_CHORD", Status.OK), ("STRAK_DEV", Status.OK)])
                 self.assertEqual (solid.messages[0].text, "tip chord 60.0 mm")
 
 
@@ -282,11 +295,12 @@ class ThickRootTests (unittest.TestCase):
         cls.solid = built_solid ("thick_root", te_gap=None, smooth_strak=False)
 
 
-    def test_builds_with_fit_warning_only (self):
+    def test_kink_rounded_by_span_fit (self):
         self.assertTrue (self.solid.is_built, [str (m) for m in self.solid.messages])
-        self.assertIn ("FIT_TOL", [m.code for m in self.solid.messages])
-        self.assertLess (self.solid.fit_max_dev, 0.1)
-        self.assertAlmostEqual (self.solid.fit_max_at, 150.0)
+        quality = self.solid.quality                                            # kink rounded by the span fit only
+        self.assertTrue (SPAN_FIT_TOL < quality.dev_max < STRAK_DEV_WARN)
+        self.assertAlmostEqual (quality.dev_max_at, 150.0)
+        self.assertAlmostEqual (quality.dev_max, self.solid.fit_max_dev, delta=1e-4)
         self.assertEqual (self.solid.panels[0].brep.check (), [])
 
 
@@ -308,14 +322,16 @@ class SmoothStrakTests (unittest.TestCase):
         cls.linear = built_solid ("thick_root", te_gap=None, smooth_strak=False)
 
 
-    def test_kink_rounded_without_fit_warning (self):
-        codes = [m.code for m in self.solid.messages]
+    def test_kink_rounded_deviation_reported (self):
         self.assertTrue (self.solid.is_built)
-        self.assertNotIn ("STRAK_KINK", codes)
-        self.assertNotIn ("FIT_TOL", codes)
+        self.assertNotIn ("STRAK_KINK", [m.code for m in self.solid.messages])
         self.assertLess (self.solid.kink_max, 0.2)
         self.assertLess (self.solid.fit_max_dev, SPAN_FIT_TOL)
-        self.assertTrue (0.0 < self.solid.smooth_dev_max < 0.5)                 # deviation from PC2's strak
+
+        (msg,) = [m for m in self.solid.quality_messages if m.code == "STRAK_DEV"]
+        self.assertEqual (msg.status, Status.WARNING)
+        self.assertTrue (STRAK_DEV_WARN < self.solid.quality.dev_max < 0.3)
+        self.assertIn ("switch off 'Smooth strak'", msg.help)
 
 
     def test_weights (self):
@@ -340,7 +356,7 @@ class SmoothStrakTests (unittest.TestCase):
 
     def test_no_inner_section_no_change (self):
         solid = built_solid ("simple_strak")
-        self.assertEqual ((solid.sections.smooth, solid.smooth_dev_max), ((), 0.0))
+        self.assertEqual (solid.sections.smooth, ())
 
 
 
@@ -355,7 +371,7 @@ class SmallTipTests (unittest.TestCase):
     def test_builds_within_fit_tolerance (self):
         solid = self.solid
         self.assertTrue (solid.is_built, [str (m) for m in solid.messages])
-        self.assertNotIn ("FIT_TOL",  [m.code for m in solid.messages])
+        self.assertLess (solid.fit_max_dev, SPAN_FIT_TOL)
         self.assertNotIn ("TIP_FOLD", [m.code for m in solid.messages])
         self.assertEqual (solid.panels[0].brep.check (), [])
         self.assertTrue (solid.tip_zone.s_zone < solid.tip_zone.s_shear < solid.span)
@@ -423,7 +439,7 @@ class TypicalWingTests (unittest.TestCase):
         self.assertTrue (self.dihedral.is_built, [str (m) for m in self.dihedral.messages])
         self.assertEqual (solid.panels[0].brep.check (), [])
         for s in (solid, self.dihedral):                                # constant dihedral - root is the bisector
-            self.assertEqual ([(m.code, m.status) for m in s.messages], [("TIP_CHORD", Status.INFO)])
+            self.assertEqual ([(m.code, m.status) for m in s.messages], [("TIP_CHORD", Status.INFO), ("STRAK_DEV", Status.OK)])
         self.assertLess  (solid.fit_max_dev, SPAN_FIT_TOL)
         self.assertAlmostEqual (solid.volume / 1000.0, 2242.94, delta=0.5)   # OpenCascade, design §9.2
 
@@ -472,6 +488,7 @@ class TypicalWingTests (unittest.TestCase):
             self.assertNotIn ("TIP_FOLD", [m.code for m in solid.messages])
         knots = np.unique (fit.knots_w) * self.solid.span                # v = w for the single panel
         self.assertGreaterEqual (np.diff (knots).min (), 0.5 - 1e-6)            # H_MIN_TIP
+        self.assertEqual (len (knots) - 2, fit.n_knots)                         # simple knots - a cubic fit is C2
 
 
     def test_tip_keeps_inflections (self):
@@ -483,6 +500,46 @@ class TypicalWingTests (unittest.TestCase):
                 fitted = solid.airfoil_at (s)
                 self.assertLessEqual (inflections (fitted.upper), inflections (raw.upper))
                 self.assertLessEqual (inflections (fitted.lower), inflections (raw.lower))
+
+
+
+class ChallengingWingTests (unittest.TestCase):
+    """Wings being a challenge for the loft - the solid is always valid, a larger deviation is reported."""
+
+    WINGS = {"bow"          : (835.17,  0.03, []),                              # volume by OpenCascade [cm³], max. deviation
+             "cambered"     : (2168.24, 0.10, ["LE_G2"]),                       #   [mm] and warnings
+             "blended_body" : (8403.84, 1.00, ["STRAK_KINK", "STRAK_DEV"])}
+
+
+    def test_valid_solid (self):
+        for name, (volume, dev_max, warnings) in self.WINGS.items ():
+            with self.subTest (name):
+                solid = built_solid (name)
+                fit   = solid.panels[0].fit
+                self.assertTrue (solid.is_built, [str (m) for m in solid.messages])
+                self.assertEqual (solid.panels[0].brep.check (), [])
+                self.assertAlmostEqual (solid.volume / 1000.0, volume, delta=0.0002 * volume)
+                self.assertLess (solid.quality.dev_max, dev_max)
+                self.assertEqual ([m.code for m in solid.messages if m.status == Status.WARNING], warnings)
+
+                u, v = np.linspace (0.0, 1.0, 50), np.linspace (0.0, 1.0, 500)
+                for skin in (fit.upper, fit.lower):
+                    self.assertGreater (np.diff (skin.eval (u, v)[..., 1], axis=1).min (), 0.0)         # no fold along the span
+
+
+    def test_span_parameter_with_straight_root (self):
+        """Bezier chord distribution starting outboard of the root - v is continuous with equal slope."""
+        solid = built_solid ("bow")
+        s_bezier = solid.planform.n_distrib.bezier.cpoints_x[0] * solid.span
+        v = np.linspace (0.0, 1.0, 101)
+        self.assertGreater (s_bezier, 100.0)
+        self.assertTrue (np.allclose ([solid.v_of_s (s) for s in solid.s_of_v (v)], v, atol=1e-6))
+        for s in (0.0, s_bezier - 1.0, s_bezier, s_bezier + 1.0, 600.0, solid.span):
+            self.assertAlmostEqual (solid.cn_at (s), solid.planform.n_distrib.at (s / solid.span, fast=False), delta=1e-6)
+
+        v_b, h = solid.v_of_s (s_bezier), 1e-5
+        slope_in, slope_out = (solid.s_of_v (v_b) - solid.s_of_v (v_b - h)) / h, (solid.s_of_v (v_b + h) - solid.s_of_v (v_b)) / h
+        self.assertAlmostEqual (slope_in / slope_out, 1.0, delta=1e-3)
 
 
 
@@ -501,11 +558,11 @@ class PreCheckAndBuildTests (unittest.TestCase):
         self.assertTrue (solid.build ())
         self.assertTrue (solid.is_built)
         self.assertEqual (solid.panels[0].fit.n_knots, 3)                       # uniform - no refinement needed
-        self.assertEqual (solid.messages, solid.pre_check_messages + solid.build_messages)
+        self.assertEqual (solid.messages, solid.pre_check_messages + solid.build_messages + solid.quality_messages)
 
         solid.pre_check ()                                                      # resets the build
         self.assertFalse (solid.is_built)
-        self.assertEqual (solid.build_messages, [])
+        self.assertEqual ((solid.build_messages, solid.quality_messages, solid.quality), ([], [], None))
 
 
     def test_build_keeps_pre_check (self):
@@ -613,6 +670,20 @@ class QualityAndMeshTests (unittest.TestCase):
 
         g2 = [m for m in self.thick_root.messages if m.code == "LE_G2"]
         self.assertEqual (g2[0].status, Status.WARNING)                         # > 10 %
+
+
+    def test_quality_along_span (self):
+        quality = self.strak.quality
+        self.assertEqual ((quality.s[0], quality.s[-1]), (0.0, self.strak.span))
+        self.assertLess (quality.dev_max, 0.001)
+        root = self.strak.sections.airfoils[0]
+        self.assertAlmostEqual (quality.le_radius[0], 200.0 / max (root.le_curvature), delta=1e-6)
+
+
+    def test_parting_line (self):
+        self.assertAlmostEqual (self.strak.parting_z, 0.0)
+        self.assertGreater (built_solid ("simple_twisted").parting_z, 5.0)                   # -5° at the tip
+        self.assertAlmostEqual (built_solid ("f3f_wing", flat=False).parting_z, 0.0)         # without dihedral
 
 
     def test_volume (self):

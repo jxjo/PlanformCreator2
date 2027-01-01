@@ -6,6 +6,7 @@ import math
 from typing import TYPE_CHECKING, override
 
 import numpy as np
+import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QVector3D
 from PyQt6.QtWidgets import QApplication, QFileDialog, QGraphicsItem, QGridLayout, QVBoxLayout, QWidget
@@ -20,7 +21,7 @@ from ..app_model import App_Model
 from ..model.VLM_wing import VLM_Wing
 from ..model.wing_exports import Exporter_STEP
 from ..model.wing_solid import Solid_Message, Status
-from .pc2_artists import Planform_Artist, Solid_Messages_Artist
+from .pc2_artists import Planform_Artist, Solid_Messages_Artist, Solid_Quality_Artist
 from .pc2_artists_3d import (
     GL,
     Artist_3d,
@@ -976,12 +977,78 @@ class Item_Planform_Check (Diagram_Item):
 
 
 
+class Item_Solid_Quality (Diagram_Item):
+    """ Quality of the built solid along the span - deviation from PC2's strak """
+
+    name         = "Quality"
+    title        = "Deviation from design"
+    subtitle     = None
+
+    min_height   = 150 
+    show_coords  = True
+
+    def __init__(self, *args, solid_fn = None, **kwargs):
+        self._solid_fn     = solid_fn
+        self._solid_fitted = None                                   # solid the view range was set for
+        super().__init__(*args, **kwargs)
+
+
+    @property
+    def solid (self) -> Wing_Solid:
+        return self._solid_fn()
+
+
+    @override
+    def plot_title(self, **kwargs):
+        """ title with a hint - or the state if not generated """
+        subtitle = "Largest distance along the chord - positive is outwards" if self.solid.quality else "Not generated yet"
+        super().plot_title (subtitle=subtitle, **kwargs)
+
+
+    @override
+    def setup_artists (self):
+        """ create and setup the artists of self"""
+        self._add_artist (Solid_Quality_Artist (self, lambda: self._dataObject().planform, solid_fn=self._solid_fn, 
+                                                show_legend=True))
+
+
+    @override
+    def setup_viewRange (self):
+        """ whole span - y range at least the range being fine """
+
+        solid = self.solid
+        self.viewBox.setXRange (0, solid.span, padding=0.05)
+        if solid.quality is not None:
+            y_limit = Solid_Quality_Artist.y_limit (solid)
+            self.viewBox.setYRange (-y_limit, y_limit, padding=0.02)
+            self._solid_fitted = solid
+        self.showGrid (x=True, y=True)
+
+
+    @override
+    def setup_axis (self):
+        """ setup axis of of this plotItem"""
+        y_axis : pg.AxisItem = self.getAxis ("left")
+        y_axis.enableAutoSIPrefix (False)                           # always mm - also for small values
+        y_axis.setLabel (units="mm")
+        y_axis.setWidth (55)
+
+
+    @override
+    def refresh (self):
+        """ refresh - new view range for a newly built solid """
+        super().refresh ()
+        if self.solid.quality is not None and self.solid is not self._solid_fitted and self.isVisible_effective ():
+            self.setup_viewRange ()
+
+
+
 class Diagram_Step (Diagram):
     """ 
     Diagram to build the smooth closed solid of the wing and to export it as STEP file (mold making) - design §8.4
 
         - view panel: the panels Pre-Check, Solid Wing, Quality and Export 
-        - items:      the planform with the check results and - if OpenGL is available - the 3D solid
+        - items:      the planform with the check results, the quality and - if OpenGL is available - the 3D solid
 
     The Pre-Check runs when self is shown and again after a parameter of the solid changed, 
     Generate builds the solid. 
@@ -1010,6 +1077,7 @@ class Diagram_Step (Diagram):
 
         self._item_planform    : Item_Planform_Check | None = None
         self._item_solid       : Item_Wing_Solid_3d | None  = None     # None if no OpenGL
+        self._item_quality     : Item_Solid_Quality | None  = None
         self._panel_pre_check  : Edit_Panel | None = None
         self._panel_generate   : Edit_Panel | None = None
         self._panel_quality    : Edit_Panel | None = None
@@ -1056,7 +1124,7 @@ class Diagram_Step (Diagram):
 
     @override
     def create_diagram_items (self):
-        """ create the planform and - if 3D is available - the solid item """
+        """ create the planform, the quality and - if 3D is available - the solid item """
 
         self._item_planform = Item_Planform_Check (self, lambda: self.wing, solid_fn=lambda: self.solid)
         self._add_item (self._item_planform, 0, 0, rowStretch=1)
@@ -1067,6 +1135,9 @@ class Diagram_Step (Diagram):
                 self._add_item (self._item_solid, 1, 0, rowStretch=1)
             except RuntimeError as error:
                 logger.warning (f"Solid preview unavailable: {error}")
+
+        self._item_quality = Item_Solid_Quality (self, lambda: self.wing, solid_fn=lambda: self.solid, show=False)
+        self._add_item (self._item_quality, 2, 0, rowStretch=1)
 
 
     @override
@@ -1172,18 +1243,29 @@ class Diagram_Step (Diagram):
 
     @property
     def panel_quality (self) -> Edit_Panel:
-        """ panel with the quality of the built solid - shown when the solid is built """
+        """ panel with the quality of the built solid - switches the quality item """
 
         if self._panel_quality is None:
 
             l = QGridLayout()
             r = 0
-            Label (l,r,0, get=self._quality_le_text, style=style.COMMENT)
+            l.addWidget (self._create_result_widget (text     = self._quality_text,
+                                                     show     = lambda: self.solid.is_built,
+                                                     messages = lambda: self.solid.quality_messages), r, 0)
             r += 1
-            Label (l,r,0, get=self._quality_dev_text, style=style.COMMENT, hide=lambda: not self.solid.is_built)
+            Label (l,r,0, get=self._le_radius_text, style=style.COMMENT, hide=lambda: self.solid.quality is None,
+                   toolTip="Radius of the leading edge at root and tip -\n"
+                           "the smallest radius a cutter has to reach in the mold")
+            r += 1
+            Label (l,r,0, get=self._parting_text, style=style.COMMENT, hide=lambda: self.solid.quality is None,
+                   toolTip="Leading and trailing edge, where the halves of a mold are parted.\n"
+                           "They are in a plane if the wing has no twist. Dihedral isn't taken into account.")
+            r += 1
+            Label (l,r,0, get="Not generated yet", style=style.COMMENT, hide=lambda: self.solid.is_built)
 
             self._panel_quality = Edit_Panel (title="Quality", layout=l, auto_height=True, switchable=True,
-                                              switched_on=False) #hide=lambda: not self.solid.is_built)
+                                              switched_on=lambda: self._item_quality.show,
+                                              on_switched=self._item_quality.set_show)
         return self._panel_quality
 
 
@@ -1277,14 +1359,18 @@ class Diagram_Step (Diagram):
         return "\n".join (dict.fromkeys (m.help for m in messages if m.status == Status.INFO)) or None
 
 
+    @staticmethod
+    def _warnings_text (messages : list[Solid_Message]) -> str:
+        """ result text if there are warnings - else empty """
+        n_warnings = sum (m.status == Status.WARNING for m in messages)
+        return f"Passed with {n_warnings} {'warning' if n_warnings == 1 else 'warnings'}" if n_warnings else ""
+
+
     def _pre_check_text (self) -> str:
         """ result of the Pre-Check """
-        n_warnings = sum (m.status == Status.WARNING for m in self.solid.pre_check_messages)
         if not self.solid.is_pre_check_ok:
             return "Solid can't be generated"
-        if n_warnings:
-            return f"Passed with {n_warnings} {'warning' if n_warnings == 1 else 'warnings'}"
-        return "All checks passed"
+        return self._warnings_text (self.solid.pre_check_messages) or "All checks passed"
 
 
     def _generate_text (self) -> str:
@@ -1300,21 +1386,26 @@ class Diagram_Step (Diagram):
         return f"{len (panels)} {panel_s}, {n_faces} faces, {n_knots} span knots"
 
 
-    def _quality_le_text (self) -> str:
-        """ LE continuity of the fitted surfaces """
-        if not self.solid.is_built:
-            return "Not generated yet"
-        return f"LE kink {self.solid.le_g1_max:.2f}°, curvature jump {self.solid.le_g2_max:.1%}"
+    def _quality_text (self) -> str:
+        """ result of the quality assessment - the values are shown in the diagram """
+        if self.solid.quality is None:
+            return "Quality couldn't be assessed"
+        return self._warnings_text (self.solid.quality_messages) or "Solid matches your design"
 
 
-    def _quality_dev_text (self) -> str:
-        """ deviation of the solid from PC2's strak """
-        if not self.solid.is_built:
+    def _le_radius_text (self) -> str:
+        """ LE radius at root and tip """
+        quality = self.solid.quality
+        if quality is None:
             return ""
-        text = f"Strak deviation: fit {self.solid.fit_max_dev:.3f} mm"
-        if self.solid.smooth_dev_max > 0.0:
-            text += f", smooth {self.solid.smooth_dev_max:.2f} mm"
-        return text
+        return f"LE radius {quality.le_radius[0]:.1f} mm at root, {quality.le_radius[-1]:.2f} mm at tip"
+
+
+    def _parting_text (self) -> str:
+        """ is the parting line of a mold flat? """
+        if self.solid.parting_z < 0.01:
+            return "Parting line is flat"
+        return f"Parting line isn't flat - {self.solid.parting_z:.1f} mm by twist"
 
 
     # ----- build ------------------------------------------------------------
@@ -1351,6 +1442,7 @@ class Diagram_Step (Diagram):
         # the planform with the check results is not needed anymore - but to locate an error
 
         self.panel_pre_check.set_switched_on (not self.solid.is_built)
+        self.panel_quality.set_switched_on   (self.solid.is_built)
 
 
     def _queue_pre_check (self, delay : int):

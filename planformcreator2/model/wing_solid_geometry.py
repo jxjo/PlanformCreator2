@@ -20,6 +20,7 @@ Geometry of the wing solid - B-splines, airfoil, placement, B-rep and mesh (no w
 from __future__                     import annotations
 
 import logging
+from functools                      import lru_cache
 from pathlib                        import Path
 from typing                         import NamedTuple
 
@@ -34,6 +35,8 @@ from .step_file                     import Step_File
 logger = logging.getLogger(__name__)
 # logger.setLevel(logging.DEBUG)
 
+
+N_DIST_SAMPLES = 41                             # chordwise samples of a side for normal_distance
 
 _bez_cache : dict[tuple[str, float], Geometry_Bezier | None] = {}  # (.bez path, mtime) -> Bezier geometry
 
@@ -79,6 +82,28 @@ def bspline_basis (knots: np.ndarray, degree: int, t: np.ndarray) -> np.ndarray:
 def clamped_knots (interior, degree: int) -> np.ndarray:
     """Full clamped knot vector on [0, 1] with the given interior knots."""
     return np.concatenate ((np.zeros (degree + 1), np.asarray (interior, dtype=float), np.ones (degree + 1)))
+
+
+@lru_cache (maxsize=None)
+def _side_samples (degree: int) -> tuple[np.ndarray, np.ndarray]:
+    """Bernstein polynomials of a side and of its derivative at cosine spaced samples - see normal_distance."""
+    u = (1.0 - np.cos (np.linspace (0.0, np.pi, N_DIST_SAMPLES))) / 2.0
+    return (bspline_basis (clamped_knots ([], degree), degree, u),
+            bspline_basis (clamped_knots ([], degree - 1), degree - 1, u))
+
+
+def normal_distance (ref: np.ndarray, side: np.ndarray) -> np.ndarray:
+    """
+    Distance of an airfoil side from a reference side at samples along the chord - positive is up.
+
+    Both are control points (n, 2) of a Bezier of equal degree. The difference curve is the Bezier of the
+    control point differences. It's projected onto the normal of the reference, as a shift along the
+    curve (reparametrization) doesn't change the shape.
+    """
+    basis, basis_d = _side_samples (len (ref) - 1)
+    diff    = basis @ (side - ref)
+    tangent = basis_d @ np.diff (ref, axis=0)
+    return (diff[:, 1] * tangent[:, 0] - diff[:, 0] * tangent[:, 1]) / np.linalg.norm (tangent, axis=1)
 
 
 def knots_and_mults (knots: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

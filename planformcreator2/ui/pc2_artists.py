@@ -29,7 +29,7 @@ from ..model.planform           import (Planform, N_Distrib_Bezier,
 from ..model.image_definition   import Image_Definition
 from ..model.VLM_wing           import VLM_OpPoint, VLM_Polar, VLM_Var, VLM_Wing, VLM_KPI, RE_MIN
 from ..model.planform_mesh      import Planform_Mesh, Mesh_Strategy
-from ..model.wing_solid         import Status, Solid_Message, Wing_Solid
+from ..model.wing_solid         import Status, Solid_Message, Wing_Solid, STRAK_DEV_WARN
 
 
 import logging
@@ -3666,7 +3666,7 @@ class Solid_Messages_Artist (Abstract_Artist_Planform):
 
         solid    = self.wing_solid
         checked  = solid is not None and solid.is_pre_checked
-        messages = solid.messages if checked else []
+        messages = solid.pre_check_messages + solid.build_messages if checked else []
 
         self._plot_sections  (messages, checked)
         self._plot_locations ([m for m in messages if not m.sections and m.span_range is not None])
@@ -3766,6 +3766,73 @@ class Solid_Messages_Artist (Abstract_Artist_Planform):
         label.setPos (*self.t_fn (x, y))
         label.setZValue (5)
         self._add (label)
+
+
+
+class Solid_Quality_Artist (Solid_Messages_Artist):
+    """
+    Plot the quality of a built Wing_Solid along the span
+        - deviation of upper and lower side from PC2's strak [mm] - positive is outwards
+        - the range being fine in green
+        - the quality messages at their span position
+        - the wing sections defining an airfoil
+    """
+
+    COLOR_UPPER   = QColor ('deepskyblue')
+    COLOR_LOWER   = QColor ('violet')
+    COLOR_SECTION = QColor ('dimgray')
+
+    @staticmethod
+    def y_limit (solid: Wing_Solid) -> float:
+        """ limit of the y range [mm] - at least the range being fine, so a good solid looks good """
+        return 1.5 * max (STRAK_DEV_WARN, solid.quality.dev_max)
+
+
+    @override
+    def _plot (self): 
+
+        solid = self.wing_solid
+        if solid is None or solid.quality is None:
+            return
+
+        y_limit = self.y_limit (solid)
+
+        # range being fine
+
+        color = style_color (style.GOOD)
+        for y in (-STRAK_DEV_WARN, STRAK_DEV_WARN):
+            self._add (pg.InfiniteLine (pos=y, angle=0, pen=pg.mkPen (color, width=1, style=Qt.PenStyle.DashLine)))
+        color.setAlphaF (0.12)
+        region = pg.LinearRegionItem (values=(-STRAK_DEV_WARN, STRAK_DEV_WARN), orientation='horizontal', movable=False,
+                                      brush=pg.mkBrush (color), pen=pg.mkPen (None))
+        region.setZValue (-10)
+        self._add (region)
+
+        # wing sections with the name of the airfoil
+
+        for section in self.wingSections_to_show:
+            if section.defines_airfoil:
+                name = section.airfoil_nick_name if self.wing.airfoil_use_nick else section.airfoil.name
+                self._plot_dataItem ([section.x, section.x], [-y_limit, y_limit], 
+                                     pen=pg.mkPen (self.COLOR_SECTION, width=1), zValue=1)
+                self._plot_point (section.x, -y_limit, size=0, color=self.COLOR_SECTION, text=name, 
+                                  textColor=self.COLOR_SECTION.lighter (130), angle=90, anchor=(0, 0))
+
+        # deviation 
+
+        quality = solid.quality
+        for dev, color, name in ((quality.dev_upper, self.COLOR_UPPER, "Upper side"),
+                                 (quality.dev_lower, self.COLOR_LOWER, "Lower side")):
+            self._plot_dataItem (quality.s, dev, pen=pg.mkPen (color, width=2), name=name, antialias=True, zValue=3)
+
+        # messages - beside their line, below title and legend
+
+        for i, m in enumerate (m for m in solid.quality_messages if m.span_range is not None):
+            s        = sum (m.span_range) / 2
+            x_anchor = -0.03 if s < 0.7 * solid.span else 1.03
+            self._plot_dataItem ([s, s], [-y_limit, y_limit], zValue=2,
+                                 pen=pg.mkPen (self._status_color (m.status), width=1, style=Qt.PenStyle.DotLine))
+            self._plot_label (s, y_limit * 0.65, m.text, m.status, anchor=(x_anchor, -1.1 * i))     # stacked
 
 
 

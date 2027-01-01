@@ -1,6 +1,6 @@
 # Wing_Solid – Design
 
-Status: **model and STEP export implemented and beta tested** – UI (§8.4) with pre-check, build and export implemented, quality view open  
+Status: **model and STEP export implemented and beta tested** – UI (§8.4) with pre-check, build, quality and export implemented, zebra open  
 Scope: smooth, closed 3D solid of a PC2 wing for mold making, exported as STEP – without external CAD dependencies.
 
 ---
@@ -95,6 +95,8 @@ Order: **degree elevation → blend → TE gap → 3D transform**. The wing's se
   cubic in `s` can follow it (2.6 mm deviation even with 23 knots), in `t` chord, LE and TE are polynomials.
   `ds/dv = 0` at the tip → the skins run **tangentially into the tip cap**: a rounded tip in front view,
   ending in a small flat cap (VJX.glide2: 2.3 mm × 0.5 mm).
+  The Bézier may start outboard of a **straight part** at the root (template *Bow*: 31 % of the span). `v` is then linear in `s`
+  up to there, with the same `ds/dv` as the Bézier at its start. With `v = s / span` the tip was off by 0.12 mm.
 - **Stations:** `N_STATIONS = 121`, cosine clustered in `v` (minimum spacing in `v`, not in mm), all
   section positions included; in the tip zone (outboard of `s_zone`, §6.2) extra stations every
   `TIP_STATION_DV = 0.001` in `v`.
@@ -113,7 +115,7 @@ Cubic, clamped B-spline with a **common knot vector** for all control-point colu
   (refining all intervals spreads knots over the whole span).
 - **Smoothing length `H_MIN`:** minimum knot spacing – the refinement doesn't chase a strak kink (curvature
   spike); the kink is rounded over ~±`H_MIN`. If `H_MIN` stops the refinement, the remaining deviation is
-  reported (`FIT_TOL`), not an error. Interval width = `max (Δs, span · Δv)`; in the tip zone and at a fold
+  part of the quality (`STRAK_DEV`), not an error. Interval width = `max (Δs, span · Δv)`; in the tip zone and at a fold
   the minimum is `H_MIN_TIP` (the tip rule is our own smooth function, no kink to round).
 - **Deviation measure:** **normal distance** of the fitted surface to the PC2 strak at each station (the
   Bézier of the control-point residuals, projected onto the strak normal in the station plane). Control-point
@@ -156,13 +158,13 @@ needs extra knots for it. The smooth strak rounds it in the blend itself (idea: 
   sections, it is exactly PC2's strak.
 - Without a kink the next airfoil starts to blend in just before the section → weights slightly outside
   0…1 (T5: −0.07…1.07) – inherent to an exact section airfoil, grows with R.
-- The max. deviation from PC2's strak is the key figure `smooth_dev_max`; `STRAK_KINK` then measures the
+- The deviation from PC2's strak is part of the quality (§8.1.3); `STRAK_KINK` then measures the
   rounded kink.
 
 | Wing | kink | fit deviation | deviation from PC2's strak | R in / out |
 |---|---|---|---|---|
 | T5 thick root | 2.2° → 0.14° | 0.087 → 0.010 mm | 0.21 mm | 75 / 100 mm |
-| VJX.glide2 | 0.63° → 0.05° | 0.025 → 0.010 mm (no `FIT_TOL`) | 0.06 mm | 50 / 100 mm |
+| VJX.glide2 | 0.63° → 0.05° | 0.025 → 0.010 mm | 0.06 mm | 50 / 100 mm |
 Rejected: natural cubic spline weights through the sections – they overshoot with close sections (VJX
 cn 1.0 / 0.995 / 0.55 → weights −16…17, the skins cross); smoothing over the whole span – it also changes the
 planform-driven part of the weights (wings without inner sections changed, slower); a smoothing spline of the
@@ -283,14 +285,14 @@ Two stages, each a method returning `True` if it ended without an `ERROR`:
 | `build()` | `_build_stations` | blend, TE gap, 3D transform, side crossing |
 | | `_fit_span` | least squares, adaptive knots, fold check |
 | | `_build_breps` | skins, TE face, caps, B-rep – Euler, shared edges, planar caps |
-| | `_assess_quality` | LE G1, LE G2, volume |
+| | `_assess_quality` | deviation from PC2's strak, LE radius, LE G1 and G2, parting line, volume (§8.1.3) |
 
 - **State:** `is_pre_checked` (has run), `is_pre_check_ok`, `is_built` (solid exists and can be exported).
-- **Messages:** `pre_check_messages`, `build_messages` – `messages` has both.
+- **Messages:** `pre_check_messages`, `build_messages`, `quality_messages` – `messages` has all.
 - `build()` runs the pre-check if it wasn't done. The first `ERROR` stops a stage. `pre_check()` resets the build.
 - An exception becomes an `EXCEPTION` ERROR – with AE `DEV_MODE` it is re-raised.
 - Typed results are set as a whole; accessing one before its stage raises `RuntimeError`.
-- **Key figures:** `smooth_dev_max`, `kink_max`, `fit_max_dev`, `fit_max_at`, `le_g1_max`, `le_g2_max`, `volume`.
+- **Key figures:** `kink_max`, `fit_max_dev`, `fit_max_at`, `le_g1_max`, `le_g2_max`, `parting_z`, `volume`.
 - Access: `panels[i]` (`stations`, `fit`, `brep`), `airfoil_at(s)`, `breps(side, offset_y)`, `mesh(n_u, n_v)`,
   `write_step(path, full_wing, fuselage_width)`.
 - Cheap (≈ 0.2–2.5 s per wing) – a parameter change re-runs everything.
@@ -311,7 +313,7 @@ The two texts go to different places, so nothing is shown twice (§8.4):
 - **Panel – can I go on, if not what can I do:** `help` of the errors, else of the warnings. Equal problems have an
   equal `help` and appear only once. `help` of an INFO is a tooltip.
 
-`OK` is positive feedback, e.g. "tip chord 8.0 mm" in green. Key figures (e.g. `smooth_dev_max`) are no messages.
+`OK` is positive feedback, e.g. "tip chord 8.0 mm" in green. Key figures (e.g. the LE radius) are no messages.
 
 | Code | Stage | Status | Located by |
 |---|---|---|---|
@@ -322,16 +324,50 @@ The two texts go to different places, so nothing is shown twice (§8.4):
 | `STRAK_KINK` | pre-check | INFO > 0.5°, WARNING > 2° | sections |
 | `TIP_CHORD` | pre-check | OK, INFO – recommended tip chord (tip thickness ≥ `te_gap`) | tip |
 | `SIDES_CROSS` | build | ERROR | span range |
-| `FIT_TOL` | build | WARNING – `SPAN_FIT_TOL` not reached | span range |
 | `TIP_FOLD` | build | WARNING – fold beyond the tip plane > `TIP_FOLD_TOL` | span range |
 | `TOPOLOGY` | build | ERROR | – |
-| `SPAN_C2` | build | planned (§8.4) – WARNING if the 2nd span derivative jumps at a knot or the evenness exceeds a limit | span position |
 | `ROOT_FOLD` | build | planned – WARNING if a skin crosses the mirror plane (`flat = False`, §7.1) | span range |
-| `LE_G1` | build | WARNING > `LE_G1_ANGLE_WARN` | span range |
-| `LE_G2` | build | WARNING > `LE_CURV_REL_WARN` | span range |
+| `STRAK_DEV` | quality | OK, WARNING > `STRAK_DEV_WARN` (0.1 mm) – deviation from PC2's strak | span position |
+| `LE_G1` | quality | WARNING > `LE_G1_ANGLE_WARN` | span range |
+| `LE_G2` | quality | WARNING > `LE_CURV_REL_WARN` | span range |
 | `EXCEPTION` | any | ERROR | – |
 
-#### 8.1.3 `Airfoil_Solid` – lightweight Bézier airfoil
+#### 8.1.3 Quality – what matters for a mold
+
+Assessed along the span after the build (`Solid_Quality`: `s`, `dev_upper`, `dev_lower`, `le_radius`).
+
+| Question of a builder | Figure | Why |
+|---|---|---|
+| Is it still my wing? | **deviation from PC2's strak** (incl. TE gap), normal to the surface, largest along the chord | the only figure which differs clearly between wings; includes smooth strak, span fit and the outline |
+| Which cutter? | LE radius at root and tip | smallest radius in the mold |
+| Is the parting line flat? | `parting_z` – height range of LE and TE by twist | 0 without twist; dihedral isn't taken into account |
+| Is it smooth? | `STRAK_KINK` (pre-check); zebra planned (§8.4) | – |
+
+`normal_distance()`: a shift along the curve (reparametrization) is no deviation. 0.1 mm is fine: VJX 0.06 mm, thick root
+0.20 mm (smooth strak) / 0.09 mm (linear).
+
+Measured and dropped:
+- **Evenness** (gap under a 100 mm ruler, WingMaker) – VJX 0.23 mm with and 0.22 mm without smooth strak: it measures the length
+  of a transition, not a kink.
+- **`SPAN_C2`** – always fulfilled by construction (cubic fit, simple knots).
+- **Undercut** – 0.00 mm without twist, 0.01 mm at 12° twist.
+- **Curvature along the span, section cut with comb** – mostly show planform and airfoil, which PC2 and AE show already.
+
+**Challenging wings** – all solids are valid and closed in OpenCascade; what gets worse is the deviation:
+
+| Wing | Deviation |
+|---|---|
+| curved reference line ("banana"), 1 x / 3 x / 6 x the template *Bow* (T8) | 0.01 / 0.02 / 0.03 mm |
+| undercambered airfoils, 12° twist (T9) | 0.07 mm |
+| blended wing body with a corner in the outline (T10) | 0.95 mm |
+| blended wing body, curved outline, up to 12° twist | 0.8 … 1.0 mm, without smooth strak 0.2 … 0.3 mm |
+| 16 % → 6 % airfoil within 50 mm | 3.4 mm |
+
+Curvature, camber and twist are no problem – stations are planes, the curved outline is fitted like any other curve. Abrupt changes are
+rounded, as the span fit is C2, and the fit ripples beside them (T10: ± 0.65 mm, fading out within about 100 mm on each side).
+`STRAK_DEV` reports it. Such a solid isn't suited for a mold - the real solution is a panel joint at the corner (§7.1).
+
+#### 8.1.4 `Airfoil_Solid` – lightweight Bézier airfoil
 
 Used for every airfoil of the solid (masters, elevated, blended, with gap) instead of the AE airfoil model
 (editor overhead, ~100–400 stations per build).
@@ -384,7 +420,7 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
 |---|---|---|
 | **Pre-Check** (planform) | result of `pre_check()`, ~0.3 s | when shown and after a parameter of the solid changed |
 | **Solid Wing** (3D solid) | `te_gap`, `x_blend`, `flat` (only with dihedral), `smooth_strak`, *Generate*, result of `build()`, ~2 s | button *Generate* |
-| **Quality** | key figures: LE continuity, deviation from PC2's strak | with *Generate* |
+| **Quality** (quality) | result, LE radius, parting line | with *Generate* |
 | **Export** | file name, directory, `full_wing`, `fuselage` | – |
 
 **Behaviour**
@@ -406,19 +442,14 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
 - **3D solid** – `Item_Wing_Solid_3d` shows `Wing_Solid.mesh()` (R8), with a *Tip* view from behind. Without OpenGL
   (`Diagram_Item_3D.check_ready()` False) the item is missing, export still works.
 
+- **Quality** – `Item_Solid_Quality` with `Solid_Quality_Artist`: deviation of upper and lower side along the span, the range
+  being fine in green, sections and messages. Switched on after *Generate*. Needs no OpenGL.
+
 **Planned**
-- **Quality item (2D)** – evaluates the **exact surface** (no display mesh), so it shows none of the viewer effects of §9.3, and it
-  needs no OpenGL. Idea from the "Quality" tab of WingMaker 0.4.
-  - **Curvature along the span** – both skins at fixed chord positions (e.g. x/c 5, 25, 50, 75 %), sections and knots as vertical
-    lines; second axis "bow over 100 mm" [mm] – a builder's unit. A diagnostic view only, the proof is `SPAN_C2`.
-  - **Section cut at s** – curvature comb and curvature like AE (reuse its artists), PC2's strak airfoil overlaid with its
-    deviation – "cut the wing and compare" built in.
-- **Smoothness check `SPAN_C2`** (in `_assess_quality`) – the cubic span fit with simple knots is C2 by construction; confirm it
-  numerically: jump of the 2nd spanwise derivative across every knot, over the full chord, relative to its size. Second
-  measure, WingMaker's "evenness": change of the spanwise slope over a window as the gap under a straight ruler – e.g.
-  ≤ 0.03 mm over 100 mm. Only the part from the airfoil change counts (not the planform), not across panel joints.
 - **3D solid** – line toggles (LE / TE, sections, hinge line); color modes *deviation* (fit deviation per station) and *knot
-  lines* (where the fit refined – no seams). Later *zebra*: needs vertex normals (analytic derivative in `BSpline_Surface`).
+  lines* (where the fit refined – no seams).
+- **Zebra** in the 3D view – the way builders check smoothness in CAD. Needs vertex normals: an analytic derivative in
+  `BSpline_Surface`, so there are none of the viewer effects of §9.3.
 - **CAD viewing hint** – `Diagram_Step.CAD_HINT`, not shown yet: a rough curvature view in CAD is a matter of the display mesh
   ("High quality"), the exported surface is always the same (§9.3).
 
@@ -443,7 +474,7 @@ Validation outside the tests: OpenCascade (`cadquery-ocp`, not a dependency) –
 
 ### 9.2 Test wings
 
-In [tests/test_solid](../tests/test_solid) (all but T7: half span 1000 mm, root chord 200 mm, no sweep).
+In [tests/test_solid](../tests/test_solid) (T1–T6, T9: half span 1000 mm, root chord 200 mm, no sweep).
 Volumes with `te_gap` 0.5 mm (OpenCascade).
 
 | Case | PC2 file | Purpose | Result |
@@ -451,9 +482,12 @@ Volumes with `te_gap` 0.5 mm (OpenCascade).
 | T1 | `simple_trapez.pc2` | linear chord, JX-MT-100 only | 3 knots, dev 0.0000 mm, 867.82 cm³ |
 | T3 | `simple_strak.pc2` | strak JX-MT-100 → 30, degree elevation (6/7 vs 6/6) | 3 knots, 0.0001 mm, 1354.17 cm³ |
 | T4 | `simple_twisted.pc2` | as T3, twist −5°: placement, planar caps, LE G1 | 0.0028 mm, LE kink 0.001°, 1354.17 cm³ |
-| T5 | `thick_root.pc2` | 10 % root → JX-MT-100 at 150 mm: strak kink, LE G2 | linear strak: 9 knots, 0.087 mm (`FIT_TOL`), `STRAK_KINK` 2.2°, `LE_G2` 16 %, 1423.10 cm³; smooth strak: 0.012 mm, kink 0.09° |
+| T5 | `thick_root.pc2` | 10 % root → JX-MT-100 at 150 mm: strak kink, LE G2 | linear strak: 9 knots, 0.087 mm, `STRAK_KINK` 2.2°, `LE_G2` 16 %, 1423.10 cm³; smooth strak: 0.012 mm, kink 0.09° |
 | T6 | `small_tip.pc2` | tip chord 2 mm: tip rule, vertical tip tangent | 316 stations, 3 knots, 0.010 mm, 1289.41 cm³ |
 | T7 | `f3f_wing.pc2` | typical wing: half span 1500 mm, root chord 220 mm, sweep, dihedral 2.5°, 1 % tip chord | 436 stations, 7 knots, 0.008 mm, 2.0 s; `flat` 2242.94, dihedral 2242.65 cm³ |
+| T8 | `bow.pc2` | 3 x banana of the template *Bow*, constant chord at the root | 13 knots, 0.016 mm, 835.17 cm³ |
+| T9 | `cambered.pc2` | undercambered airfoils, 12° twist | 9 knots, 0.071 mm, `LE_G2` 22 %, 2168.24 cm³ |
+| T10 | `blended_body.pc2` | 16 % reflexed root airfoil, corner in the outline | 15 knots, 0.95 mm (`STRAK_DEV`), 8403.84 cm³ |
 | E1 | `error_airfoils.pc2` | missing airfoil file, airfoil not Bézier, LE curvature upper / lower different | P0, P1, P5 |
 | E2 | `error_dihedral.pc2` | dihedral 2° / 5°, kink at 600 mm | P2 |
 
@@ -527,7 +561,7 @@ tests, beta test of the STEP files (Rhino, Onshape, Fusion), missing airfoil fil
 
 Done UI: export dialog with pre-check, build, messages, planform and 3D item incl. tip view (§8.4).
 
-Next: quality diagram item, `SPAN_C2` check, line toggles (§8.4).
+Next: zebra, line toggles (§8.4). Later: panel joints at corners of the outline (§8.1.3).
 
 Later: dihedral kinks (§7.1), hinge-line curve (§7.2), zebra mode (§8.4).
 

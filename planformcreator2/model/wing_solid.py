@@ -18,6 +18,7 @@ Smooth closed solid of the right half wing for STEP export (mold making)
             |-- Panel_Stations          - build: dense span stations
             |-- Panel_Fit               - build: span fitted surfaces
             |-- Brep                    - build: the solid
+        |-- Solid_Quality               - quality along the span
 
     Geometry (Airfoil_Solid, B-splines, Brep, mesh) in wing_solid_geometry.py
     See doc/Wing_Solid_design.md
@@ -43,7 +44,7 @@ from .planform                      import N_Distrib_Bezier
 from .step_file                     import Step_File
 from .wing_solid_geometry           import (Airfoil_Solid, Kink_Rounding, Station_Placement, BSpline_Surface, Brep,
                                             bspline_basis, clamped_knots,
-                                            shell_mesh, mesh_volume)
+                                            normal_distance, shell_mesh, mesh_volume)
 
 if TYPE_CHECKING:
     from .wing                          import Wing
@@ -66,12 +67,12 @@ SPAN_DEGREE      = 3                            # degree of the span fit
 N_STATIONS       = 121                          # dense span stations for the fit
 N_KNOTS_INITIAL  = 4                            # initial uniform knot intervals of the span fit
 MAX_FIT_ITER     = 60                           # max refinement iterations of the span fit
-N_DEV_SAMPLES    = 41                           # chordwise samples per side for the surface deviation
 KINK_ANGLE_INFO  = 0.5                          # spanwise surface angle change at a section - info [°]
 KINK_ANGLE_WARN  = 2.0                          # ... - warning [°]
 KINK_DS          = 2.0                          # span step for the one-sided slopes at a section [mm]
 SMOOTH_R         = 100.0                        # smooth strak - width over which a kink is rounded on each side [mm] ...
 SMOOTH_R_FRAC    = 0.5                          # ... at most this fraction of the adjacent section interval
+STRAK_DEV_WARN   = 0.1                          # deviation of the solid from PC2's strak [mm] - up to this it's fine
 LE_G1_ANGLE_WARN = 0.1                          # LE tangent kink upper / lower of the fitted surfaces [°]
 LE_CURV_REL_WARN = 0.10                         # relative LE curvature difference upper / lower (G2)
 N_MESH_U         = 61                           # preview mesh - chordwise points per side
@@ -185,6 +186,33 @@ class Panel_Fit (NamedTuple):
 
 
 
+class Solid_Quality (NamedTuple):
+    """Quality along the span - at all stations of the fitted surfaces."""
+
+    s          : np.ndarray                         # span positions [mm]
+    dev_upper  : np.ndarray                         # largest distance along the chord to PC2's strak incl. TE gap ...
+    dev_lower  : np.ndarray                         # ... normal to the surface, positive is outwards [mm]
+    le_radius  : np.ndarray                         # LE radius [mm] - smaller one of upper and lower side
+
+
+    @property
+    def dev_max (self) -> float:
+        """Max. deviation [mm] from PC2's strak."""
+        return float (self._dev.max ())
+
+
+    @property
+    def dev_max_at (self) -> float:
+        """Span position [mm] of dev_max."""
+        return float (self.s[np.argmax (self._dev)])
+
+
+    @property
+    def _dev (self) -> np.ndarray:
+        return np.maximum (np.abs (self.dev_upper), np.abs (self.dev_lower))
+
+
+
 class Solid_Panel:
     """
     Span range of the solid between dihedral kinks (design §7.1) - own stations, span fit and B-rep.
@@ -278,11 +306,12 @@ class Wing_Solid:
 
     Two stages (design §8.1.1), each returns True if it ended without an ERROR:
         pre_check ()    - preconditions P0 - P5 (design §3), master airfoils, strak kinks, tip zone
-        build ()        - span stations, span fit, B-rep, quality - runs the pre-check if not done
+        build ()        - span stations, span fit, B-rep - runs the pre-check if not done. Then assesses the quality
 
     Results:
         is_pre_checked, is_pre_check_ok, pre_check_messages
-        is_built, build_messages, panels and the key figures
+        is_built, build_messages, panels
+        quality, quality_messages and the key figures
 
     The build works per panel (design §7.1) - one panel as long as dihedral kinks are not supported (P2).
     With DEV_MODE an exception is raised instead of reported as an ERROR message.
@@ -318,29 +347,36 @@ class Wing_Solid:
         self._is_built          : bool                = False
         self.pre_check_messages : list[Solid_Message] = []
         self.build_messages     : list[Solid_Message] = []
+        self.quality_messages   : list[Solid_Message] = []
 
         # results of the pre-check
 
         self._sections          : Solid_Sections | None = None
         self.panels             : list[Solid_Panel]     = []
         self.tip_zone           : Tip_Zone              = Tip_Zone (self.span, self.span)
-        self.smooth_dev_max     : float                 = 0.0    # smooth strak - max deviation from PC2's strak [mm]
         self.kink_max           : float                 = 0.0    # max spanwise surface angle change at a section [°]
 
-        # results of the build - and of each panel
+        # quality of the built solid
 
+        self.quality            : Solid_Quality | None = None
+        self.parting_z          : float               = 0.0      # height range of LE and TE by twist [mm] - 0: flat parting line
         self.le_g1_max          : float               = 0.0      # LE tangent kink upper / lower [°]
         self.le_g2_max          : float               = 0.0      # relative LE curvature difference upper / lower
         self.volume             : float               = 0.0      # [mm³]
 
         # span parameter v - the parameter of a Bezier chord distribution, else s / span
+        #   The Bezier may start outboard of a straight part at the root - this is linear in v with the
+        #   same ds/dv as the Bezier at its start, so there is no artificial kink
 
+        self._span_bezier : Bezier | None = None
+        self._v_bezier    : float         = 0.0                         # the Bezier starts here
         n_distrib = self.planform.n_distrib
         bezier    = n_distrib.bezier if isinstance (n_distrib, N_Distrib_Bezier) else None
-        if bezier is not None and abs (bezier.cpoints_x[0]) < 1e-10 and abs (bezier.cpoints_x[-1] - 1.0) < 1e-10:
-            self._span_bezier : Bezier | None = bezier
-        else:
-            self._span_bezier = None
+        if bezier is not None and abs (bezier.cpoints_x[-1] - 1.0) < 1e-10:
+            x0, x1 = float (bezier.cpoints_x[0]), float (bezier.cpoints_x[1])
+            dx_dt  = max ((len (bezier.cpoints_x) - 1) * (x1 - x0), 0.5 * (1.0 - x0))      # not 0 if x1 = x0
+            self._span_bezier = bezier
+            self._v_bezier    = x0 / (x0 + dx_dt) if x0 > 1e-10 else 0.0
 
 
     def __repr__ (self) -> str:
@@ -387,8 +423,11 @@ class Wing_Solid:
         """Relative chord at span position s - at span parameter v for a Bezier chord distribution."""
         if self._span_bezier is None:
             return float (self.planform.c_at (s)) / self.planform.chord_root
-        v_arr = np.array ([self.v_of_s (s) if v is None else float (v)])
-        _, cn = self._span_bezier.eval (v_arr, update_cache=False)
+        v = self.v_of_s (s) if v is None else float (v)
+        if v < self._v_bezier:                                          # straight part at the root
+            return float (self.planform.n_distrib.at (float (s) / self.span, fast=False))
+        u     = np.array ([(v - self._v_bezier) / (1.0 - self._v_bezier)])
+        _, cn = self._span_bezier.eval (u, update_cache=False)
         return float (np.asarray (cn)[0])
 
 
@@ -396,12 +435,16 @@ class Wing_Solid:
         """
         Span parameter v of the surfaces at span position s [mm].
 
-        For a Bezier chord distribution v is the Bezier parameter - chord, LE and TE are then
-        polynomials in v, also at a tip with a vertical tangent (where c(s) ~ sqrt).
+        For a Bezier chord distribution v is the Bezier parameter (after a straight part at the root) -
+        chord, LE and TE are then polynomials in v, also at a tip with a vertical tangent (where c(s) ~ sqrt).
         """
+        xn = float (s) / self.span
         if self._span_bezier is None:
-            return float (s) / self.span
-        return float (self._span_bezier.eval_u_on_x (float (s) / self.span, fast=False))
+            return xn
+        x0 = float (self._span_bezier.cpoints_x[0])
+        if xn < x0:
+            return xn / x0 * self._v_bezier
+        return self._v_bezier + (1.0 - self._v_bezier) * float (self._span_bezier.eval_u_on_x (xn, fast=False))
 
 
     def s_of_v (self, v: float | np.ndarray) -> float | np.ndarray:
@@ -409,8 +452,12 @@ class Wing_Solid:
         if self._span_bezier is None:
             return np.asarray (v) * self.span
         v_arr = np.atleast_1d (np.asarray (v, dtype=float))
-        x, _  = self._span_bezier.eval (v_arr, update_cache=False)
-        s     = np.asarray (x) * self.span
+        u     = np.maximum (v_arr - self._v_bezier, 0.0) / (1.0 - self._v_bezier)
+        x, _  = self._span_bezier.eval (u, update_cache=False)
+        xn    = np.asarray (x, dtype=float)
+        if self._v_bezier > 0.0:
+            xn = np.where (v_arr < self._v_bezier, v_arr / self._v_bezier * float (self._span_bezier.cpoints_x[0]), xn)
+        s     = xn * self.span
         return float (s[0]) if np.isscalar (v) else s
 
 
@@ -420,8 +467,7 @@ class Wing_Solid:
     def pre_check (self) -> bool:
         """Check if the solid can be built and prepare the section airfoils - returns is_pre_check_ok."""
         self.pre_check_messages = []
-        self.build_messages     = []
-        self._is_built          = False
+        self._reset_build ()
         self._is_pre_check_ok   = False                                 # also if an exception is raised (DEV_MODE)
         self._is_pre_check_ok   = self._run ((self._check_preconditions, self._prepare_sections),
                                              self.pre_check_messages)
@@ -435,11 +481,19 @@ class Wing_Solid:
         if not self.is_pre_check_ok:
             return False
 
-        self.build_messages = []
-        self._is_built      = False
-        self._is_built      = self._run ((self._build_stations, self._fit_span, self._build_breps, self._assess_quality),
-                                         self.build_messages)
+        self._reset_build ()
+        self._is_built = self._run ((self._build_stations, self._fit_span, self._build_breps), self.build_messages)
+        if self._is_built:
+            self._run ((self._assess_quality,), self.quality_messages)
         return self._is_built
+
+
+    def _reset_build (self):
+        """No solid and no quality."""
+        self._is_built        = False
+        self.build_messages   = []
+        self.quality_messages = []
+        self.quality          = None
 
 
     def _run (self, methods: tuple[Callable, ...], msgs: list[Solid_Message]) -> bool:
@@ -486,8 +540,8 @@ class Wing_Solid:
 
     @property
     def messages (self) -> list[Solid_Message]:
-        """All messages - of the pre-check and the build."""
-        return self.pre_check_messages + self.build_messages
+        """All messages - of the pre-check, the build and the quality."""
+        return self.pre_check_messages + self.build_messages + self.quality_messages
 
 
     @property
@@ -590,7 +644,7 @@ class Wing_Solid:
         """
         Smooth strak (design §5.5) - rounds the kinks of PC2's linear strak at the inner sections by a
         closed-form correction of the blend weights (Kink_Rounding). The airfoils stay exact at the sections,
-        outside the roundings it is PC2's strak - the max. deviation is smooth_dev_max.
+        outside the roundings it is PC2's strak. The deviation from it is part of the quality.
         """
         x = self.sections.x
         if len (x) < 3:
@@ -611,22 +665,6 @@ class Wing_Solid:
                                                   radius_out = min (SMOOTH_R, SMOOTH_R_FRAC * intervals[i])))
         radius = max (max (kr.radius_in, kr.radius_out) for kr in smooth)
         self._sections = self.sections._replace (smooth=tuple (smooth), smooth_radius=radius)
-
-        # deviation from PC2's strak
-
-        airfoils = self.sections.airfoils
-        x_c      = np.linspace (0.01, 0.99, 99)
-        dev_max  = 0.0
-        for kr in smooth:
-            s_test = np.concatenate ((kr.x - kr.radius_in  * np.linspace (0.05, 0.95, 10),
-                                      kr.x + kr.radius_out * np.linspace (0.05, 0.95, 10)))
-            for s_i in s_test:
-                w_l = self._strak_weights (s_i)
-                z_s = np.concatenate (Airfoil_Solid.weighted (airfoils, w_l + kr.correction (s_i), "smooth").z_at (x_c))
-                z_l = np.concatenate (Airfoil_Solid.weighted (airfoils, w_l, "strak").z_at (x_c))
-                dev_max = max (dev_max, float (np.max (np.abs (z_s - z_l))) * self.chord_at (s_i))
-
-        self.smooth_dev_max = dev_max
 
 
     def _check_strak_kinks (self, msgs: list[Solid_Message]):
@@ -748,9 +786,12 @@ class Wing_Solid:
                                   gamma, float (y[0]), float (z[0]), stretch=1.0 / np.cos (gamma - gamma_panel))
 
 
-    def airfoil_at_station (self, placement: Station_Placement) -> Airfoil_Solid:
-        """Blended airfoil (like PC2 strak) at a station incl. the TE gap - blended into a shear at the tip."""
-        airfoil = self._blended (placement.s, self.cn_at (placement.s))
+    def airfoil_at_station (self, placement: Station_Placement, smooth: bool = True) -> Airfoil_Solid:
+        """
+        Blended airfoil at a station incl. the TE gap - blended into a shear at the tip.
+        smooth = False: PC2's linear strak without the roundings of smooth strak
+        """
+        airfoil = self._blended (placement.s, self.cn_at (placement.s), smooth=smooth)
 
         if self.te_gap is None:
             return airfoil
@@ -788,11 +829,6 @@ class Wing_Solid:
         for panel in self.panels:
             panel.set_fit (self._fit_panel (panel))
 
-            if panel.fit.max_dev > SPAN_FIT_TOL:
-                msgs.append (Solid_Message (Status.WARNING, "FIT_TOL", f"deviation {panel.fit.max_dev:.3f} mm",
-                                            help=f"The solid deviates by more than {SPAN_FIT_TOL} mm from PC2's strak. "
-                                                 f"Use more similar airfoils{self._or_smooth}.",
-                                            span_range=(panel.fit.max_at, panel.fit.max_at)))
             if panel.fit.max_fold > TIP_FOLD_TOL:
                 msgs.append (Solid_Message (Status.WARNING, "TIP_FOLD", f"fold {panel.fit.max_fold:.4f} mm",
                                             help="The surface folds slightly at the tip. Try a larger tip chord.",
@@ -817,22 +853,54 @@ class Wing_Solid:
 
     def _assess_quality (self, msgs: list[Solid_Message]):
         """
-        Final checks on the fitted surfaces at all stations - LE G1 angle, relative LE curvature
-        difference upper / lower (G2, not enforced between the sections - design §5.4), volume.
+        Quality of the fitted surfaces at all stations: deviation from PC2's strak (the design of the user),
+        LE radius, LE tangent kink (G1) and relative LE curvature difference upper / lower (G2, not enforced
+        between the sections - design §5.4). And the height of the parting line and the volume.
         """
+        rows, z_chord = [], []
         g1_max, g1_at, g2_max, g2_at = 0.0, 0.0, 0.0, 0.0
         for panel in self.panels:
-            for w, placement in zip (panel.stations_w, panel.stations.placements):
+            for w, placement, designed in zip (panel.stations_w, panel.stations.placements, panel.stations.airfoils):
                 airfoil = self._fitted_airfoil (panel, w, placement)
 
-                angle = airfoil.le_angle
+                # deviation from the design - the station airfoil or, if it is smoothed, PC2's strak there
+
+                if any (kr.contains (placement.s) for kr in self.sections.smooth):
+                    designed = self.airfoil_at_station (placement, smooth=False)
+                dist_upper =  normal_distance (designed.upper_cpoints, airfoil.upper_cpoints)
+                dist_lower = -normal_distance (designed.lower_cpoints, airfoil.lower_cpoints)
+
+                angle      = airfoil.le_angle
+                k_up, k_lo = airfoil.le_curvature
+                rel        = abs (k_up - k_lo) / ((k_up + k_lo) / 2.0)
                 if angle > g1_max:
                     g1_max, g1_at = angle, placement.s
-
-                k_up, k_lo = airfoil.le_curvature
-                rel = abs (k_up - k_lo) / ((k_up + k_lo) / 2.0)
                 if rel > g2_max:
                     g2_max, g2_at = rel, placement.s
+
+                rows.append ((placement.s,
+                              dist_upper[np.argmax (np.abs (dist_upper))] * placement.chord,
+                              dist_lower[np.argmax (np.abs (dist_lower))] * placement.chord,
+                              placement.chord / max (k_up, k_lo)))
+
+                # height of LE and TE without dihedral - only twist remains
+
+                flat = placement._replace (gamma=0.0, y=placement.s, z=0.0, stretch=1.0)
+                z_chord.extend (flat.to_3d (np.array ([[0.0, 0.0], [1.0, 0.0]]))[:, 2])
+
+        self.quality   = Solid_Quality (*np.array (rows).T)
+        self.parting_z = float (np.ptp (z_chord))
+
+        dev, where = self.quality.dev_max, (self.quality.dev_max_at, self.quality.dev_max_at)
+        if dev > STRAK_DEV_WARN:
+            or_linear = " - or switch off 'Smooth strak'" if self.fit_max_dev < dev / 2 else ""     # caused by smooth strak
+            msgs.append (Solid_Message (Status.WARNING, "STRAK_DEV", f"deviation {dev:.2f} mm",
+                                        help=f"The solid deviates by more than {STRAK_DEV_WARN} mm from your design, as abrupt changes of the "
+                                             f"airfoil and corners of the outline are rounded. Use longer transitions or more similar "
+                                             f"airfoils{or_linear}.",
+                                        span_range=where))
+        else:
+            msgs.append (Solid_Message (Status.OK, "STRAK_DEV", f"deviation {dev:.2f} mm", span_range=where))
 
         if g1_max > LE_G1_ANGLE_WARN:
             msgs.append (Solid_Message (Status.WARNING, "LE_G1", f"LE kink {g1_max:.2f}°",
@@ -979,14 +1047,14 @@ class Wing_Solid:
         return v, s
 
 
-    def _blended (self, s: float, cn: float) -> Airfoil_Solid:
-        """Blended master airfoil at span position s - smooth strak or PC2's linear strak."""
+    def _blended (self, s: float, cn: float, smooth: bool = True) -> Airfoil_Solid:
+        """Blended master airfoil at span position s - smooth strak (if used and smooth) or PC2's linear strak."""
         airfoils = self.sections.airfoils
         x        = self.sections.x
         i        = int (np.argmin (np.abs (x - s)))
         if abs (s - x[i]) < EPSILON:
             return airfoils[i]
-        for kr in self.sections.smooth:
+        for kr in self.sections.smooth if smooth else ():
             if kr.contains (s):
                 w = self._strak_weights (s, cn) + kr.correction (s)
                 return Airfoil_Solid.weighted (airfoils, w, f"smooth_strak_{s:.1f}")
@@ -1140,26 +1208,15 @@ class Wing_Solid:
 
     def _surface_deviation (self, panel: Solid_Panel, residual: np.ndarray) -> np.ndarray:
         """
-        Max normal distance [mm] fitted surface - PC2 strak at each station of panel.
-
-        The chordwise curves are Bezier, so the difference curve is the Bezier of the control
-        point residuals. It is taken in the station plane and projected onto the normal of the
-        strak curve - a shift along the curve (reparametrization) doesn't change the shape.
+        Max distance [mm] of the fitted surface from the strak to be fitted at each station of panel -
+        normal to the surface, in the station plane.
         """
-        u     = (1.0 - np.cos (np.linspace (0.0, np.pi, N_DEV_SAMPLES))) / 2.0
-        n_u   = self.sections.degree_upper + 1
-        dev   = np.zeros (residual.shape[1])
+        n_u = self.sections.degree_upper + 1
+        dev = np.zeros (residual.shape[1])
 
-        for res, data, degree in ((residual[:n_u], panel.stations.data_upper, self.sections.degree_upper),
-                                  (residual[n_u:], panel.stations.data_lower, self.sections.degree_lower)):
-            bernstein   = bspline_basis (clamped_knots ([], degree),     degree,     u)   # (n_samples, n_cp)
-            bernstein_d = bspline_basis (clamped_knots ([], degree - 1), degree - 1, u)   # for the tangent
+        for res, data in ((residual[:n_u], panel.stations.data_upper), (residual[n_u:], panel.stations.data_lower)):
             for j, placement in enumerate (panel.stations.placements):
                 ref    = placement.to_normalized (data[:, j])
-                delta  = placement.to_normalized (data[:, j] + res[:, j]) - ref
-                diff   = bernstein @ delta                                               # (n_samples, 2)
-                tang   = bernstein_d @ np.diff (ref, axis=0)
-                normal = np.column_stack ((-tang[:, 1], tang[:, 0])) / np.linalg.norm (tang, axis=1)[:, None]
-                dist   = np.abs (np.sum (diff * normal, axis=1)).max () * placement.chord
-                dev[j] = max (dev[j], dist)
+                fitted = placement.to_normalized (data[:, j] + res[:, j])
+                dev[j] = max (dev[j], np.abs (normal_distance (ref, fitted)).max () * placement.chord)
         return dev
