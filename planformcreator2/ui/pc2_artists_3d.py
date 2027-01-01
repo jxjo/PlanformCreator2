@@ -16,6 +16,8 @@ except ImportError:
 
 from airfoileditor.base.artist import Artist
 
+from ..model.wing_solid import N_MESH_U, N_MESH_V
+from ..model.wing_solid_geometry import shell_mesh
 from .pc2_artists import (COLOR_BOX, COLOR_EXTRA_SECTION, COLOR_SECTION, COLOR_LE, 
                           random_colors, VLM_Panels_Artist)
 
@@ -24,6 +26,7 @@ if TYPE_CHECKING:
     from pyqtgraph.opengl.GLGraphicsItem import GLGraphicsItem
     from ..model.VLM_wing import VLM_OpPoint, VLM_Panel, VLM_Wing
     from ..model.wing_3d import Wing_3d
+    from ..model.wing_solid import Wing_Solid
     from .pc2_diagrams_3d import Diagram_Item_3D
 
 
@@ -104,6 +107,7 @@ class Artist_3d (QObject):
         self._show   = bool(show)
         self._items  : list[Any] = []                   # GL items of self
         self._bounds : np.ndarray | None = None         # data bounds [[x,y,z min], [x,y,z max]]
+        self._points : list[np.ndarray] = []            # points of the bounds - for partial bounds
 
 
     @property
@@ -146,6 +150,16 @@ class Artist_3d (QObject):
         return self._bounds
 
 
+    def bounds_outboard(self, y_min: float) -> np.ndarray | None:
+        """Bounds of the plotted points with span y >= y_min - None if there are none."""
+        points = [p[p[:, 1] >= y_min] for p in self._points]
+        points = [p for p in points if len(p)]
+        if not points:
+            return None
+        points = np.concatenate(points, axis=0)
+        return np.array([points.min(axis=0), points.max(axis=0)])
+
+
     def _add_item(self, item: GLGraphicsItem) -> None:
         if item in self._items:
             return
@@ -166,6 +180,7 @@ class Artist_3d (QObject):
         """Extend the data bounds of self by points with shape (n, 3)."""
         points = np.asarray(points, dtype=float).reshape((-1, 3))
         new = np.array([points.min(axis=0), points.max(axis=0)])
+        self._points.append(points)
 
         if self._bounds is None:
             self._bounds = new
@@ -179,6 +194,7 @@ class Artist_3d (QObject):
             self.view.removeItem(item)
         self._items.clear()
         self._bounds = None
+        self._points = []
 
 
     def plot(self) -> None:
@@ -804,6 +820,83 @@ class Wing_STL_Artist_3d(Artist_3d):
             glOptions="opaque",
         ))
         self._add_bounds(vertices)
+
+
+
+class Wing_Solid_Artist_3d(Artist_3d):
+    """
+    Paint the smooth closed solid of a Wing_Solid [mm] - shaded skins sampled from the fitted surfaces
+    with the LE, TE and cap edges as contour. Data object is the built Wing_Solid (None: nothing to paint).
+    """
+
+    COLOR_SURFACE = (0.8, 0.8, 0.8, 1.0)
+    COLOR_CONTOUR = (0.6, 0.6, 0.6, 0.8)
+
+
+    @property
+    def wing_solid(self) -> Wing_Solid:
+        return self.data_object
+
+
+    def _plot(self) -> None:
+        u = (1.0 - np.cos(np.linspace(0.0, np.pi, N_MESH_U))) / 2.0        # cosine spacing like Wing_Solid.mesh
+        w = (1.0 - np.cos(np.linspace(0.0, np.pi, N_MESH_V))) / 2.0
+
+        for panel in self.wing_solid.panels:
+            upper = panel.fit.upper.eval(u, w)
+            lower = panel.fit.lower.eval(u, w)
+            vertices, faces = self._shading_mesh(upper, lower)
+
+            self._add_item(gl.GLMeshItem(
+                meshdata=gl.MeshData(vertexes=vertices, faces=faces.astype(np.int32)),
+                smooth=True,
+                shader=SHADER_LIT,
+                color=self.COLOR_SURFACE,
+                drawEdges=False,
+                glOptions="opaque",
+            ))
+            self._add_bounds(vertices)
+
+            self._add_item(gl.GLLinePlotItem(pos=self._contour_segments(upper, lower), mode="lines",
+                                             color=self.COLOR_CONTOUR, width=1.0, antialias=True,
+                                             glOptions="translucent"))
+
+        self.set_help_message("Drag to rotate, Scroll to zoom, Ctrl-Drag to pan")
+
+
+    @staticmethod
+    def _shading_mesh(upper: np.ndarray, lower: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Vertices and faces of a closed panel for smooth shading - TE face and caps get their own
+        vertices, so smooth shading doesn't round the sharp edges (see Wing_Surface_Artist_3d).
+        Relies on the triangle order of shell_mesh.
+        """
+        vertices, faces = shell_mesh(upper, lower)
+        n_u, n_v = upper.shape[:2]
+        n_skins  = 4 * (n_u - 1) * (n_v - 1)
+        n_te     = 2 * (n_v - 1)
+        n_cap    = 2 * n_u - 3
+        ends     = np.cumsum([n_skins, n_te, n_cap, n_cap])
+
+        parts_vertices = [vertices]
+        parts_faces    = [faces[:n_skins]]
+        n_vertices     = len(vertices)
+        for i0, i1 in zip(ends[:-1], ends[1:]):                         # TE face, root cap, tip cap
+            used, local_faces = np.unique(faces[i0:i1], return_inverse=True)
+            parts_vertices.append(vertices[used])
+            parts_faces.append(local_faces.reshape(-1, 3) + n_vertices)
+            n_vertices += len(used)
+
+        return np.vstack(parts_vertices), np.vstack(parts_faces)
+
+
+    @staticmethod
+    def _contour_segments(upper: np.ndarray, lower: np.ndarray) -> np.ndarray:
+        """Line segment end points of the LE, both TE edges and the root and tip outline of a panel."""
+        lines = [upper[0], upper[-1], lower[-1]]
+        for j in (0, -1):
+            lines.append(np.vstack((upper[:, j], lower[::-1, j], upper[-1:, j])))       # closed with the TE
+        return np.concatenate([np.stack((line[:-1], line[1:]), axis=1).reshape(-1, 3) for line in lines])
 
 
 

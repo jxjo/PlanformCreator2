@@ -9,10 +9,9 @@ Dialog windows to handle the different extra functions
 
 import fnmatch             
 import os
-import re
 
 from PyQt6.QtGui                import QCursor
-from PyQt6.QtWidgets            import QLayout, QDialogButtonBox, QPushButton, QDialogButtonBox
+from PyQt6.QtWidgets            import QLayout, QDialogButtonBox, QPushButton
 from PyQt6.QtWidgets            import QFileDialog, QTextEdit
 
 import pyqtgraph as pg
@@ -22,6 +21,7 @@ from airfoileditor.base.widgets         import *
 from airfoileditor.base.panels          import Edit_Panel, MessageBox, Dialog_Modal, Dialog_Modeless
 from airfoileditor.base.diagram         import Diagram, Diagram_Item
 from airfoileditor.base.artist          import Artist
+from airfoileditor.base.common_utils    import validated_filename
 
 from ..model.wing                       import Wing
 from ..model.planform                   import Planform, WingSections
@@ -30,32 +30,13 @@ from ..model.planform_mesh              import Mesh_Strategy, Mesh_Strategy_Smoo
 from ..model.wing_exports               import (Exporter_Airfoils, Exporter_DXF, Exporter_Xflr5, 
                                                 Exporter_Flow5, Exporter_FLZ, Exporter_STL)
 
-from .pc2_artists                       import Image_Artist, Planform_Artist, Ref_Line_Artist, mode
-from .pc2_diagrams_3d                   import Diagram_Item_3D, Item_Wing_STL_3d
+from .pc2_artists                       import (Image_Artist, Planform_Artist, Ref_Line_Artist,
+                                                mode)
+from .pc2_diagrams_3d                   import Diagram_Item_3D, Item_Wing_STL_3d, Diagram_Step
 
 import logging
 logger = logging.getLogger(__name__)
 # logger.setLevel(logging.DEBUG)
-
-
-def _validated_filename(filename: str, extension: str | None = None) -> str:
-    """Validate a portable filename and append its extension when needed."""
-
-    filename = filename.strip()
-    if not filename:
-        raise ValueError("Please enter a filename.")
-    if any(ord(char) < 32 or char in '<>:"/\\|?*' for char in filename):
-        raise ValueError("Filename must not contain path separators or invalid filename characters.")
-    if filename.endswith((".", " ")):
-        raise ValueError("Filename must not end with a space or period.")
-
-    filename_stem = filename.split(".", maxsplit=1)[0]
-    if re.fullmatch(r"(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])", filename_stem, re.IGNORECASE):
-        raise ValueError(f"'{filename}' is reserved on Windows and cannot be used as a cross-platform filename.")
-
-    if extension and not filename.lower().endswith(extension.lower()):
-        filename += extension
-    return filename
 
 
 def show_export_error (parent, title: str, error: Exception):
@@ -369,7 +350,7 @@ class Dialog_Export_DXF (Dialog_Modal):
         """ do export dxf"""
 
         try:
-            dxf_filename = _validated_filename(self._dxf_filename, ".dxf")
+            dxf_filename = validated_filename(self._dxf_filename, ".dxf")
         except ValueError as error:
             MessageBox.error(self, "Export DXF", str(error))
             return
@@ -534,7 +515,7 @@ class Dialog_Export_Xflr5 (Dialog_Modal):
         """Export the XML definition and airfoils."""
 
         try:
-            filename = _validated_filename(self._output_filename, ".xml")
+            filename = validated_filename(self._output_filename, ".xml")
         except ValueError as error:
             MessageBox.error(self, self._export_title, str(error))
             return
@@ -677,7 +658,7 @@ class Dialog_Export_FLZ (Dialog_Modal):
         """ do export flz"""
 
         try:
-            filename = _validated_filename(self._output_filename, ".flz")
+            filename = validated_filename(self._output_filename, ".flz")
         except ValueError as error:
             MessageBox.error(self, "Export FLZ", str(error))
             return
@@ -870,7 +851,7 @@ class Dialog_Export_STL (Dialog_Modal):
         """ do export stl"""
 
         try:
-            filename = _validated_filename(self._stl_filename, ".stl")
+            filename = validated_filename(self._stl_filename, ".stl")
         except ValueError as error:
             MessageBox.error(self, "Export STL", str(error))
             return
@@ -913,6 +894,114 @@ class Dialog_Export_STL (Dialog_Modal):
 
         return buttonBox 
 
+
+
+
+class Dialog_Export_STEP (Dialog_Modal):
+    """ 
+    Dialog to build the smooth closed solid of the wing and to export it as STEP file (mold making) - design §8.4
+
+    Thin wrapper of Diagram_Step which has the logic, the panels and the diagram items. 
+    The Export button writes the solid built by Diagram_Step
+    """
+
+    _width  = (1300, None)
+    _height = (820, None)
+
+    name = "Export 3D Wing as STEP"
+
+    def __init__ (self, *args, **kwargs): 
+
+        self._export_btn   : QPushButton = None
+        self._close_btn    : QPushButton = None 
+        self._diagram      : Diagram_Step | None = None
+
+        # resizable - the diagram area grows
+        flags = (Qt.WindowType.Dialog | Qt.WindowType.CustomizeWindowHint | Qt.WindowType.WindowTitleHint |
+                 Qt.WindowType.WindowSystemMenuHint | Qt.WindowType.WindowCloseButtonHint | 
+                 Qt.WindowType.WindowMaximizeButtonHint)
+
+        super().__init__ ( *args, flags=flags, close_button_only=False, **kwargs)
+
+        l = self._panel.layout()
+        l.setContentsMargins(QMargins(0, 0, 0, 0))
+
+        # connect dialog buttons and the state of the diagram 
+        self._close_btn.clicked.connect  (self.close)
+        self._export_btn.clicked.connect (self._export_step)
+        self._diagram.sig_state_changed.connect (self._refresh_buttons)
+        self._refresh_buttons ()
+
+
+    @property
+    def wing (self) -> Wing:
+        return self.dataObject
+
+
+    @property
+    @override
+    def widgets (self) -> list[Widget]:
+        """ no own widgets - Diagram_Step handles the changes of its widgets """
+        return []
+
+
+    def _init_layout(self) -> QLayout:
+
+        self._diagram = Diagram_Step (self, lambda: self.wing)
+
+        l = QVBoxLayout()
+        l.setContentsMargins (0, 0, 0, 0)
+        l.addWidget (self._diagram, stretch=1)
+        return l
+
+
+    @override
+    def refresh (self, disable=None):
+        self._diagram.refresh_all ()
+
+
+    def _refresh_buttons (self):
+        """ enable Export if the solid is built """
+        self._export_btn.setEnabled (self._diagram.is_exportable)
+
+
+    def _export_step (self, *_):
+        """ write the built solid of the diagram to the STEP file """
+
+        exporter_step = self._diagram.exporter_step
+
+        try:
+            filename = validated_filename (self._diagram.step_filename, ".step")
+        except ValueError as error:
+            MessageBox.error (self, "Export STEP", str(error))
+            return
+
+        QApplication.setOverrideCursor (Qt.CursorShape.WaitCursor)
+        try:
+            exporter_step.do_it (step_filename=filename)
+        except OSError as error:
+            QApplication.restoreOverrideCursor ()
+            show_export_error (self, "Export STEP", error)
+            return
+        QApplication.restoreOverrideCursor ()
+
+        self.close()
+        self._toast_message(f"{filename} exported to {exporter_step.export_dir}")
+
+
+    @override
+    def _button_box (self):
+        """ returns the QButtonBox with the buttons of self"""
+
+        buttonBox = QDialogButtonBox (QDialogButtonBox.StandardButton.Close)
+        self._close_btn = buttonBox.button (QDialogButtonBox.StandardButton.Close)
+
+        self._export_btn = QPushButton ("&Export", parent=self)
+        self._export_btn.setFixedWidth (80)
+
+        buttonBox.addButton (self._export_btn, QDialogButtonBox.ButtonRole.ActionRole)
+
+        return buttonBox 
 
 
 
@@ -976,7 +1065,7 @@ class Dialog_Rename (Dialog_Modal):
             return False
 
         try:
-            fileName_new = _validated_filename(fileName_new)
+            fileName_new = validated_filename(fileName_new)
         except ValueError as error:
             MessageBox.error(self, "Rename Planform", str(error))
             return False

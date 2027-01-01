@@ -1730,14 +1730,15 @@ class Exporter_STEP (Exporter_Abstract):
     def __init__(self, wing : Wing, dataDict: dict = None):
         super().__init__(wing, dataDict=dataDict)
 
-        self._te_gap      = fromDict (dataDict, "te_gap", TE_GAP)
-        self._x_blend     = fromDict (dataDict, "x_blend", X_BLEND)
-        self._flat        = fromDict (dataDict, "flat", True)
-        self._full_wing   = fromDict (dataDict, "full_wing", True)
-        self._fuselage    = fromDict (dataDict, "fuselage", True)
+        self._te_gap       = fromDict (dataDict, "te_gap", TE_GAP)
+        self._x_blend      = fromDict (dataDict, "x_blend", X_BLEND)
+        self._smooth_strak = fromDict (dataDict, "smooth_strak", True)
+        self._flat         = fromDict (dataDict, "flat", True)
+        self._full_wing    = fromDict (dataDict, "full_wing", True)
+        self._fuselage     = fromDict (dataDict, "fuselage", True)
 
-        self._solid       = None                                    # cached Wing_Solid and the key it was built for
-        self._solid_key   = None
+        self._solid        = None                                   # cached Wing_Solid and the key it was built for
+        self._solid_key    = None
 
 
     def _as_dict (self) -> dict:
@@ -1745,12 +1746,13 @@ class Exporter_STEP (Exporter_Abstract):
 
         d = {}
         export_dir = Path(self._export_dir).as_posix() if self._export_dir else None
-        toDict (d, "export_dir",  export_dir) 
-        toDict (d, "te_gap",      self._te_gap) 
-        toDict (d, "x_blend",     self._x_blend) 
-        toDict (d, "flat",        self._flat) 
-        toDict (d, "full_wing",   self._full_wing) 
-        toDict (d, "fuselage",    self._fuselage) 
+        toDict (d, "export_dir",   export_dir) 
+        toDict (d, "te_gap",       self._te_gap) 
+        toDict (d, "x_blend",      self._x_blend) 
+        toDict (d, "smooth_strak", self._smooth_strak) 
+        toDict (d, "flat",         self._flat) 
+        toDict (d, "full_wing",    self._full_wing) 
+        toDict (d, "fuselage",     self._fuselage) 
         return d
 
 
@@ -1769,6 +1771,14 @@ class Exporter_STEP (Exporter_Abstract):
 
     def set_x_blend (self, aVal : float):
         self._x_blend = float (np.clip (aVal, *self.X_BLEND_RANGE))
+
+    @property
+    def smooth_strak (self) -> bool:
+        """ smooth the kinks of PC2's linear strak at the sections - airfoils exact at the sections only """
+        return self._smooth_strak
+
+    def set_smooth_strak (self, aBool : bool):
+        self._smooth_strak = aBool == True
 
     @property
     def flat (self) -> bool:
@@ -1811,21 +1821,22 @@ class Exporter_STEP (Exporter_Abstract):
         Wing_Solid for the current wing and parameters - a new (not built) one if the wing 
         or a parameter of the solid changed 
         """
-        key = (self._wing.wing_3d, self.te_gap, self.x_blend, self.flat)    # wing_3d is replaced when the wing changes
+        key = (self._wing.wing_3d, self.te_gap, self.x_blend, self.smooth_strak, self.flat)    # wing_3d is replaced when the wing changes
         if self._solid is None or key != self._solid_key:
             self._solid_key = key
-            self._solid     = Wing_Solid (self._wing, te_gap=self.te_gap, x_blend=self.x_blend, flat=self.flat)
+            self._solid     = Wing_Solid (self._wing, te_gap=self.te_gap, x_blend=self.x_blend,
+                                          smooth_strak=self.smooth_strak, flat=self.flat)
         return self._solid
 
 
-    def build_solid (self, on_step: Callable | None = None) -> Wing_Solid:
+    def build_solid (self) -> Wing_Solid:
         """ 
-        Build the Wing_Solid if not done yet - on_step (step_result) is called after each build step. 
+        Build the Wing_Solid if not done yet.
         Returns the Wing_Solid - check is_built for success
         """
         solid = self.wing_solid
         if not solid.is_built:
-            solid.build (on_step=on_step)
+            solid.build ()
         return solid
 
 

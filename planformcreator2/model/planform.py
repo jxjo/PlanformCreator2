@@ -1152,9 +1152,16 @@ class WingSection :
         # create airfoil and load if exist 
 
         self._airfoil = None
+        self._airfoil_file_missing : str | None = None
 
-        file = self.get_airfoil_file (pathFileName = fromDict (dataDict, "airfoil", None), workingDir=self.workingDir)
+        airfoil_file = fromDict (dataDict, "airfoil", "")
+        airfoil_file = str (airfoil_file) if airfoil_file else None
+        file = self.get_airfoil_file (pathFileName = airfoil_file, workingDir=self.workingDir)
         self.set_airfoil_by_file (file)                # ensure normalized (copied to airfoils dir if needed)
+
+        # file not found - replaced by an example (root, tip) or strak airfoil
+        if airfoil_file and not os.path.isfile (self._airfoil_path_abs (airfoil_file, self.workingDir)):
+            self._airfoil_file_missing = airfoil_file
 
         self._strak_info: tuple[Airfoil, Airfoil, float] | None = None
 
@@ -1222,21 +1229,9 @@ class WingSection :
 
         airfoils_dir = self._planform._wing.airfoils_dir
 
-        # replace the wing airfoil directory variable
-        if pathFileName is not None and self._planform.wing.VAR_AIRFOILS_DIR in pathFileName:
-            pathFileName = pathFileName.replace (self._planform.wing.VAR_AIRFOILS_DIR,
-                                                 self._planform.wing.airfoils_dir)
-
-
         # pathFileName either absolute or relative to working dir
         if pathFileName:
-            if not os.path.isabs(pathFileName):
-                if workingDir is None or not os.path.isdir(workingDir):
-                    raise ValueError (f"{self} working dir {workingDir} does not exist")
-                pathFileName_abs = os.path.join(workingDir, pathFileName)
-            else:
-                pathFileName_abs = pathFileName
-
+            pathFileName_abs = self._airfoil_path_abs (pathFileName, workingDir)
             if os.path.isfile (pathFileName_abs):
                 return pathFileName_abs
             else:
@@ -1258,6 +1253,20 @@ class WingSection :
         return example_airfoil.pathFileName_abs
 
 
+    def _airfoil_path_abs (self, pathFileName : str, workingDir=None) -> str:
+        """ absolute path of an airfoil file given absolute, relative to working dir or with airfoils dir variable """
+
+        wing = self._planform.wing
+        if wing.VAR_AIRFOILS_DIR in pathFileName:
+            pathFileName = pathFileName.replace (wing.VAR_AIRFOILS_DIR, wing.airfoils_dir)
+
+        if os.path.isabs (pathFileName):
+            return pathFileName
+        if workingDir is None or not os.path.isdir (workingDir):
+            raise ValueError (f"{self} working dir {workingDir} does not exist")
+        return os.path.join (workingDir, pathFileName)
+
+
     @property 
     def airfoil (self) -> Airfoil:
         """ airfoil of wing section"""
@@ -1272,8 +1281,15 @@ class WingSection :
         if isinstance (airfoil, Airfoil) or airfoil is None:
             self._airfoil = airfoil
             self._strak_info = None
+            self._airfoil_file_missing = None
         else:
             raise TypeError (f"{self} set_airfoil - invalid airfoil type {type(airfoil)}")
+
+    @property
+    def airfoil_file_missing (self) -> str | None:
+        """ airfoil file of the .pc2 file which wasn't found on load - replaced by an example or strak airfoil """
+        return self._airfoil_file_missing
+
 
     @property
     def defines_airfoil (self) -> bool:

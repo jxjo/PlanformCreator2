@@ -12,7 +12,7 @@ import logging
 from typing                 import override, Callable
 from copy                   import deepcopy
 from PyQt6.QtCore            import Qt
-from PyQt6.QtWidgets        import QFileDialog, QGraphicsLayoutItem
+from PyQt6.QtWidgets        import QFileDialog
 
 # ---- base modules from airfoileditor  
 
@@ -37,7 +37,7 @@ from .pc2_diagrams_3d   import Item_VLM_panels_3d, Item_Wing_3d, Item_Making_Of_
 from .pc2_artists_3d    import VLM_Panels_Artist_3d, WingSections_Artist_3d
 from .pc2_dialogs       import (Dialog_Edit_Image, Dialog_Edit_Paneling, Dialog_Export_Xflr5,
                                 Dialog_Export_Flow5, Dialog_Export_FLZ,
-                                Dialog_Export_Airfoils, Dialog_Export_DXF, Dialog_Export_STL,
+                                Dialog_Export_Airfoils, Dialog_Export_DXF, Dialog_Export_STL, Dialog_Export_STEP,
                                 show_export_error)
 
 from ..app_model        import App_Model
@@ -874,15 +874,6 @@ class Item_VLM_OpPoint (Item_Abstract):
         if plot is not None:
             self.set_current_plot (plot)
         super()._set_settings(d)
-
-
-    def plot_title(self, **kwargs):
-
-
-        title = self.current_plot
-        opPoint_label = self.vlm_opPoint.name if self.vlm_opPoint else ""
-
-        return super().plot_title(title = title, subtitle=opPoint_label, **kwargs)
 
 
     @override
@@ -3051,6 +3042,8 @@ class Diagram_Wing (Diagram_Abstract):
             l = QGridLayout()
             Button  (l,0,0, text="STL...", width=100, set=self.export_stl,
                      toolTip="Open the dialog to export the 3D wing as STL file.")
+            Button  (l,1,0, text="STEP...", width=100, set=self.export_step,
+                     toolTip="Open the dialog to export the 3D wing as smooth solid STEP file (mold making).")
             l.setColumnStretch (2,2)
 
             self._panel_export = Edit_Panel (title="Export to", layout=l,
@@ -3063,6 +3056,13 @@ class Diagram_Wing (Diagram_Abstract):
         """ open export 3D wing to STL dialog """
 
         dialog = Dialog_Export_STL (self.panel_export, self.wing, parentPos=(1.3,0.0), dialogPos=(0,1.2))  
+        dialog.exec()     
+
+
+    def export_step (self):
+        """ open export 3D wing to STEP dialog """
+
+        dialog = Dialog_Export_STEP (self.window(), self.wing, parentPos=(0.5,0.5), dialogPos=(0.5,0.5))  
         dialog.exec()     
 
 

@@ -10,15 +10,14 @@ Smooth closed solid of the right half wing for STEP export (mold making)
     the control points are fitted by a cubic B-spline (least squares, adaptive knots).
     The solid of a panel has 5 faces: upper skin, lower skin, trailing edge face, root cap, tip cap.
 
-    Wing_Solid                          - the solid of the half wing, built in steps
-        |-- Step_Result                 - status, messages and key figures of a build step
-        |   |-- Solid_Message           - locatable message (sections, span range)
-        |-- Solid_Sections              - step 2: master airfoils of the defining sections
-        |-- Tip_Zone                    - step 2: span positions of the tip rule
+    Wing_Solid                          - the solid of the half wing - pre_check () and build ()
+        |-- Solid_Message               - locatable message (sections, span range) of pre-check or build
+        |-- Solid_Sections              - pre-check: master airfoils of the defining sections
+        |-- Tip_Zone                    - pre-check: span positions of the tip rule
         |-- Solid_Panel                 - span range between dihedral kinks
-            |-- Panel_Stations          - step 3: dense span stations
-            |-- Panel_Fit               - step 4: span fitted surfaces
-            |-- Brep                    - step 5: the solid
+            |-- Panel_Stations          - build: dense span stations
+            |-- Panel_Fit               - build: span fitted surfaces
+            |-- Brep                    - build: the solid
 
     Geometry (Airfoil_Solid, B-splines, Brep, mesh) in wing_solid_geometry.py
     See doc/Wing_Solid_design.md
@@ -28,10 +27,10 @@ from __future__                     import annotations
 
 import logging
 import time
-from collections.abc                import Callable, Iterator
-from contextlib                     import contextmanager
+from collections.abc                import Callable
 from dataclasses                    import dataclass, field
 from enum                           import Enum
+from functools                      import lru_cache
 from pathlib                        import Path
 from typing                         import TYPE_CHECKING, NamedTuple
 
@@ -42,7 +41,7 @@ from airfoileditor.resources        import DEV_MODE
 
 from .planform                      import N_Distrib_Bezier
 from .step_file                     import Step_File
-from .wing_solid_geometry           import (Airfoil_Solid, Station_Placement, BSpline_Surface, Brep,
+from .wing_solid_geometry           import (Airfoil_Solid, Kink_Rounding, Station_Placement, BSpline_Surface, Brep,
                                             bspline_basis, clamped_knots,
                                             shell_mesh, mesh_volume)
 
@@ -61,7 +60,6 @@ H_MIN_TIP        = 0.5                          # ... within the tip zone - in v
 TIP_FOLD_TOL     = 1e-4                         # max overshoot of the fitted surface beyond the tip plane [mm]
 TIP_STATION_DV   = 0.001                        # extra stations in the tip zone - spacing in v
 LE_CURV_TOL      = 2.0                          # max |curvature upper - lower| at the LE (P5)
-TE_GAP_MAX_RATIO = 0.25                         # te_gap / thickness - thinner airfoils are opened by the gap (t_min)
 TIP_SHEAR_FROM   = 0.1                          # te_gap / thickness - the gap ramp is blended into a linear shear ...
 TIP_SHEAR_TO     = 1.0                          # ... up to a pure shear
 SPAN_DEGREE      = 3                            # degree of the span fit
@@ -72,6 +70,8 @@ N_DEV_SAMPLES    = 41                           # chordwise samples per side for
 KINK_ANGLE_INFO  = 0.5                          # spanwise surface angle change at a section - info [°]
 KINK_ANGLE_WARN  = 2.0                          # ... - warning [°]
 KINK_DS          = 2.0                          # span step for the one-sided slopes at a section [mm]
+SMOOTH_R         = 100.0                        # smooth strak - width over which a kink is rounded on each side [mm] ...
+SMOOTH_R_FRAC    = 0.5                          # ... at most this fraction of the adjacent section interval
 LE_G1_ANGLE_WARN = 0.1                          # LE tangent kink upper / lower of the fitted surfaces [°]
 LE_CURV_REL_WARN = 0.10                         # relative LE curvature difference upper / lower (G2)
 N_MESH_U         = 61                           # preview mesh - chordwise points per side
@@ -98,71 +98,33 @@ class Status (Enum):
 
 @dataclass
 class Solid_Message:
-    """Locatable message of a build step (see design §8.1.3)."""
+    """
+    Message of the pre-check or the build (see design §8.1.2) - split by what the user wants to know:
+        text - what is it? Short, as it is shown at its location in the diagram
+        help - what can I do? Independent of the location - so equal for equal problems
+    """
 
-    status     : Status
+    status     : Status                                     # OK: positive feedback
     code       : str
     text       : str
-    sections   : list[int]                  = field (default_factory=list)
-    span_range : tuple[float, float] | None = None
+    help       : str                        = ""
+    sections   : list[int]                  = field (default_factory=list)      # located at wing sections ...
+    span_range : tuple[float, float] | None = None                              # ... or at a span position / range [mm]
 
 
     def __str__ (self) -> str:
-        return f"{self.status.name:7} {self.code:18} {self.text}"
+        where = ""
+        if self.sections:
+            where = f" - section {', '.join (str (i) for i in self.sections)}"
+        elif self.span_range is not None:
+            where = f" - y = {self.span_range[0]:.0f} mm"
+        return f"{self.status.name:7} {self.code:18} {self.text}{where}"
 
 
-
-class Step_Status (Enum):
-    """Status of a build step."""
-    PENDING = 0
-    RUNNING = 1
-    OK      = 2
-    WARNING = 3
-    ERROR   = 4
-    SKIPPED = 5
-
-
-    @classmethod
-    def of_messages (cls, messages: list[Solid_Message]) -> Step_Status:
-        """Worst status of the messages - INFO counts as OK."""
-        worst = max ((m.status.value for m in messages), default=Status.OK.value)
-        if worst == Status.ERROR.value:
-            return cls.ERROR
-        return cls.WARNING if worst == Status.WARNING.value else cls.OK
-
-
-
-@dataclass
-class Step_Result:
-    """Result of a build step of Wing_Solid (see design §8.1.2)."""
-
-    name     : str                                          # e.g. "Fit span surfaces"
-    status   : Step_Status          = Step_Status.PENDING
-    messages : list[Solid_Message]  = field (default_factory=list)
-    values   : dict                 = field (default_factory=dict)   # key figures for the report
-    time     : float                = 0.0                   # duration [s]
-
-
-    def __str__ (self) -> str:
-        values = ", ".join (f"{k} {v}" for k, v in self.values.items ())
-        return f"{self.name:26} {self.status.name:7} {self.time:6.3f}s  {values}"
-
-
-    @property
-    def is_done (self) -> bool:
-        """True if the step was run without an error."""
-        return self.status in (Step_Status.OK, Step_Status.WARNING)
-
-
-    def add_message (self, status: Status, code: str, text: str,
-                     sections: list[int] | None = None, span_range: tuple[float, float] | None = None):
-        """Add a locatable message to the step."""
-        self.messages.append (Solid_Message (status, code, text, sections or [], span_range))
-
-
-    def add_values (self, **values):
-        """Add key figures to the step - for the report."""
-        self.values.update (values)
+    @staticmethod
+    def worst_status (messages: list[Solid_Message]) -> Status:
+        """Worst status of the messages - OK if there are none."""
+        return max ((m.status for m in messages), key=lambda status: status.value, default=Status.OK)
 
 
 
@@ -171,17 +133,8 @@ class Step_Result:
 #-------------------------------------------------------------------------------
 
 
-STEP_NAMES = ("Check preconditions",                     # build steps of Wing_Solid in order
-              "Prepare section airfoils",
-              "Build span stations",
-              "Fit span surfaces",
-              "Build solid",
-              "Assess quality")
-
-
-
 class Solid_Sections (NamedTuple):
-    """Step 2 - master airfoils of the defining sections, elevated to a common degree per side."""
+    """Master airfoils of the defining sections, elevated to a common degree per side."""
 
     airfoils     : list[Airfoil_Solid]
     x            : np.ndarray                       # span positions of the sections [mm]
@@ -189,20 +142,21 @@ class Solid_Sections (NamedTuple):
     degree_upper : int
     degree_lower : int
     te_weights   : tuple[np.ndarray, np.ndarray]    # TE gap weights of the control points per side
+    smooth       : tuple[Kink_Rounding, ...] = ()   # smooth strak - rounding of the kink at each inner section
+    smooth_radius: float = 0.0                      # ... and its radius [mm]
 
 
 
 class Tip_Zone (NamedTuple):
-    """Step 2 - span positions [mm] of the tip rule (design §6.2) - the half span if not reached."""
+    """Span positions [mm] of the tip rule (design §6.2) - the half span if not reached."""
 
-    s_thin     : float                              # PC2 airfoils thinner than t_min outboard - opened by the TE gap
     s_zone     : float                              # gap ramp blended into a shear, extra stations and H_MIN_TIP from
     s_shear    : float                              # TE gap as pure linear shear from
 
 
 
 class Panel_Stations (NamedTuple):
-    """Step 3 - dense span stations of a panel."""
+    """Dense span stations of a panel."""
 
     s          : np.ndarray                         # span positions [mm]
     v          : np.ndarray                         # span parameters v
@@ -214,7 +168,7 @@ class Panel_Stations (NamedTuple):
 
 
 class Panel_Fit (NamedTuple):
-    """Step 4 - span fitted surfaces of a panel."""
+    """Span fitted surfaces of a panel."""
 
     knots_w : np.ndarray                            # full span knot vector in w
     upper   : BSpline_Surface
@@ -237,7 +191,7 @@ class Solid_Panel:
 
     The surfaces of a panel are parametrized by w in [0, 1] from panel root to panel tip -
     w is linear in the span parameter v of the wing (w = v for a single panel).
-    The results of steps 3 - 5 raise a RuntimeError if the step wasn't run yet.
+    stations, fit and brep are set by Wing_Solid.build () - before they raise a RuntimeError.
     """
 
 
@@ -259,40 +213,40 @@ class Solid_Panel:
 
     @property
     def stations (self) -> Panel_Stations:
-        """Step 3 - dense span stations."""
+        """Dense span stations."""
         if self._stations is None:
             raise RuntimeError (f"{self}: span stations not built")
         return self._stations
 
 
     def set_stations (self, stations: Panel_Stations):
-        """Set the span stations - step 3."""
+        """Set the span stations."""
         self._stations = stations
 
 
     @property
     def fit (self) -> Panel_Fit:
-        """Step 4 - span fitted surfaces."""
+        """Span fitted surfaces."""
         if self._fit is None:
             raise RuntimeError (f"{self}: span surfaces not fitted")
         return self._fit
 
 
     def set_fit (self, fit: Panel_Fit):
-        """Set the span fitted surfaces - step 4."""
+        """Set the span fitted surfaces."""
         self._fit = fit
 
 
     @property
     def brep (self) -> Brep:
-        """Step 5 - B-rep of the solid."""
+        """B-rep of the solid."""
         if self._brep is None:
             raise RuntimeError (f"{self}: solid not built")
         return self._brep
 
 
     def set_brep (self, brep: Brep):
-        """Set the B-rep of the solid - step 5."""
+        """Set the B-rep of the solid."""
         self._brep = brep
 
 
@@ -322,27 +276,23 @@ class Wing_Solid:
     """
     Smooth closed solid of the right half wing.
 
-    Build steps (design §8.1.1) - each is a method of its own, stores its result on self and
-    returns a Step_Result:
-        1 check_preconditions ()  - P1, P2, P4, P5
-        2 prepare_sections ()     - master airfoils, common degree, TE gap weights, panels,
-                                    strak kinks, tip zone
-        3 build_stations ()       - dense span stations: blend, TE gap, 3D control points
-        4 fit_span ()             - least squares span fit with adaptive knots
-        5 build_solid ()          - skins, TE face, caps, B-rep
-        6 assess_quality ()       - LE G1 and G2, volume
+    Two stages (design §8.1.1), each returns True if it ended without an ERROR:
+        pre_check ()    - preconditions P0 - P5 (design §3), master airfoils, strak kinks, tip zone
+        build ()        - span stations, span fit, B-rep, quality - runs the pre-check if not done
 
-    build () runs all steps. Steps 3 - 5 work per panel (design §7.1) - one panel as long as
-    dihedral kinks are not supported (P2).
+    Results:
+        is_pre_checked, is_pre_check_ok, pre_check_messages
+        is_built, build_messages, panels and the key figures
 
-    A step method runs its body within 'with self._run_step (name) as step' - see _run_step.
-    With DEV_MODE an exception in a step is raised instead of reported as an ERROR message.
+    The build works per panel (design §7.1) - one panel as long as dihedral kinks are not supported (P2).
+    With DEV_MODE an exception is raised instead of reported as an ERROR message.
     """
 
 
     def __init__ (self, wing: Wing, *,
                   te_gap: float | None = TE_GAP,
                   x_blend: float = X_BLEND,
+                  smooth_strak: bool = True,
                   flat: bool = True,
                   n_stations: int = N_STATIONS):
         """
@@ -350,22 +300,38 @@ class Wing_Solid:
             wing:        the wing
             te_gap:      absolute TE gap [mm] - None: keep the (blended) gaps of the airfoils
             x_blend:     chordwise blend range of the TE gap - blended into a linear shear at the tip (design §6.2)
+            smooth_strak: round the kinks of PC2's linear strak at the sections - airfoils exact at the sections (design §5.5)
             flat:        half wing rotated back by its dihedral into the x-y plane (mold making) -
                          False: with dihedral, the root cap is the bisector plane y = 0 (design §7.1)
             n_stations:  number of dense span stations per panel for the fit
         """
-        self._wing       = wing
-        self.te_gap      = te_gap
-        self.x_blend     = x_blend
-        self.flat        = bool (flat)
-        self.n_stations  = int (n_stations)
+        self._wing        = wing
+        self.te_gap       = te_gap
+        self.x_blend      = x_blend
+        self.smooth_strak = bool (smooth_strak)
+        self.flat         = bool (flat)
+        self.n_stations   = int (n_stations)
 
-        self.panels    : list[Solid_Panel]      = []
-        self.tip_zone  : Tip_Zone               = Tip_Zone (self.span, self.span, self.span)
-        self.volume    : float                  = 0.0
-        self._sections : Solid_Sections | None  = None
-        self._steps    : list[Step_Result]      = []
-        self._reset_steps (0)
+        # state and messages
+
+        self._is_pre_check_ok   : bool | None         = None     # None: pre-check not run
+        self._is_built          : bool                = False
+        self.pre_check_messages : list[Solid_Message] = []
+        self.build_messages     : list[Solid_Message] = []
+
+        # results of the pre-check
+
+        self._sections          : Solid_Sections | None = None
+        self.panels             : list[Solid_Panel]     = []
+        self.tip_zone           : Tip_Zone              = Tip_Zone (self.span, self.span)
+        self.smooth_dev_max     : float                 = 0.0    # smooth strak - max deviation from PC2's strak [mm]
+        self.kink_max           : float                 = 0.0    # max spanwise surface angle change at a section [°]
+
+        # results of the build - and of each panel
+
+        self.le_g1_max          : float               = 0.0      # LE tangent kink upper / lower [°]
+        self.le_g2_max          : float               = 0.0      # relative LE curvature difference upper / lower
+        self.volume             : float               = 0.0      # [mm³]
 
         # span parameter v - the parameter of a Bezier chord distribution, else s / span
 
@@ -448,31 +414,80 @@ class Wing_Solid:
         return float (s[0]) if np.isscalar (v) else s
 
 
-    # ----- build steps and their results ------------------------------------
+    # ----- pre-check and build ----------------------------------------------
+
+
+    def pre_check (self) -> bool:
+        """Check if the solid can be built and prepare the section airfoils - returns is_pre_check_ok."""
+        self.pre_check_messages = []
+        self.build_messages     = []
+        self._is_built          = False
+        self._is_pre_check_ok   = False                                 # also if an exception is raised (DEV_MODE)
+        self._is_pre_check_ok   = self._run ((self._check_preconditions, self._prepare_sections),
+                                             self.pre_check_messages)
+        return self._is_pre_check_ok
+
+
+    def build (self) -> bool:
+        """Build the solid and assess its quality - runs the pre-check if not done. Returns is_built."""
+        if not self.is_pre_checked:
+            self.pre_check ()
+        if not self.is_pre_check_ok:
+            return False
+
+        self.build_messages = []
+        self._is_built      = False
+        self._is_built      = self._run ((self._build_stations, self._fit_span, self._build_breps, self._assess_quality),
+                                         self.build_messages)
+        return self._is_built
+
+
+    def _run (self, methods: tuple[Callable, ...], msgs: list[Solid_Message]) -> bool:
+        """
+        Run the methods in order, they add their messages to msgs. Stops at the first ERROR - returns False.
+        An exception becomes an ERROR message - with DEV_MODE it is raised (debugging).
+        """
+        for method in methods:
+            t0 = time.perf_counter ()
+            try:
+                method (msgs)
+            except Exception as exc:                                    # robust for the UI - report as error
+                if DEV_MODE:
+                    raise
+                logger.exception (f"{self} {method.__name__} failed")
+                msgs.append (Solid_Message (Status.ERROR, "EXCEPTION", "internal error", help=f"Internal error - {type (exc).__name__}: {exc}"))
+            logger.debug (f"{self} {method.__name__} {time.perf_counter () - t0:.3f}s")
+
+            if Solid_Message.worst_status (msgs) == Status.ERROR:
+                for m in msgs:
+                    if m.status == Status.ERROR:
+                        logger.error (f"{m} - {m.help}")
+                return False
+        return True
 
 
     @property
-    def steps (self) -> list[Step_Result]:
-        """Results of all build steps in order - the task list."""
-        return list (self._steps)
+    def is_pre_checked (self) -> bool:
+        """True if the pre-check has run - with or without an ERROR."""
+        return self._is_pre_check_ok is not None
 
 
     @property
-    def messages (self) -> list[Solid_Message]:
-        """Messages of all build steps."""
-        return [m for step in self.steps for m in step.messages]
-
-
-    @property
-    def is_ok (self) -> bool:
-        """True if no step has an ERROR."""
-        return all (step.status != Step_Status.ERROR for step in self.steps)
+    def is_pre_check_ok (self) -> bool:
+        """True if the pre-check has run without an ERROR - the solid can be built."""
+        return self._is_pre_check_ok is True
 
 
     @property
     def is_built (self) -> bool:
-        """True if all steps are done - the solid can be exported."""
-        return all (step.is_done for step in self.steps)
+        """True if the solid is built without an ERROR - it can be exported."""
+        return self._is_built
+
+
+    @property
+    def messages (self) -> list[Solid_Message]:
+        """All messages - of the pre-check and the build."""
+        return self.pre_check_messages + self.build_messages
 
 
     @property
@@ -487,124 +502,134 @@ class Wing_Solid:
         return max (self.panels, key=lambda p: p.fit.max_dev).fit.max_at if self.panels else 0.0
 
 
-    def build (self, on_step: Callable[[Step_Result], bool | None] | None = None) -> bool:
-        """
-        Run all build steps in order - returns is_built.
+    # ----- pre-check: preconditions ------------------------------------------
 
-        After each step the hook on_step (step_result) is called (UI update, logging) - returning
-        False aborts the build. A step with an ERROR stops the build; the following steps are
-        marked SKIPPED (on_step is called for them as well).
-        """
-        methods = (self.check_preconditions, self.prepare_sections, self.build_stations,
-                   self.fit_span, self.build_solid, self.assess_quality)
-        self._reset_steps (0)
-        stop = False
-        for i, method in enumerate (methods):
-            if stop:
-                result        = self._steps[i]
-                result.status = Step_Status.SKIPPED
+
+    def _check_preconditions (self, msgs: list[Solid_Message]):
+        """P0 airfoil files found, P1 Bezier, P2 no dihedral kink, P5 LE curvature (design §3)."""
+        sections = self.planform.wingSections
+
+        # the airfoil of each section - PC2 replaces a missing one silently by an example or strak airfoil (P0)
+
+        for i, sec in enumerate (sections):
+            if sec.is_for_panels:
+                continue
+            if sec.airfoil_file_missing:
+                msgs.append (Solid_Message (Status.ERROR, "P0_AIRFOIL_MISSING", "file not found",
+                                            help="An airfoil file is missing. Put it back into its directory or assign another airfoil.",
+                                            sections=[i]))
+            elif not sec.defines_airfoil:
+                continue
+            elif not Airfoil_Solid.is_bezier_based (sec.airfoil):
+                msgs.append (Solid_Message (Status.ERROR, "P1_NOT_BEZIER", "not Bezier",
+                                            help="The solid needs Bezier based airfoils. Convert the airfoil to Bezier in AirfoilEditor.",
+                                            sections=[i]))
             else:
-                result = method ()
-                stop   = result.status == Step_Status.ERROR
-            if on_step is not None and on_step (result) is False:
-                stop = True
-
-        for m in self.messages:
-            if m.status == Status.ERROR:
-                logger.error (str (m))
-        return self.is_built
-
-
-    # ----- step 1 -----------------------------------------------------------
-
-
-    def check_preconditions (self) -> Step_Result:
-        """P1 Bezier, P2 no dihedral kink, P4 equal control points, P5 LE curvature."""
-        with self._run_step ("Check preconditions") as step:
-            sections = self.planform.wingSections
-            defining = [sec for sec in sections.without_for_panels if sec.defines_airfoil]
-            index    = lambda sec: sections.index (sec)
-            step.add_values (sections=len (defining))
-
-            # P1 - all airfoils Bezier based
-
-            not_bezier = [sec for sec in defining if not Airfoil_Solid.is_bezier_based (sec.airfoil)]
-            if not_bezier:
-                step.add_message (Status.ERROR, "P1_NOT_BEZIER",
-                                  "Airfoil(s) not Bezier based: " + ", ".join (sec.airfoil.name for sec in not_bezier) +
-                                  " - convert them to Bezier in AirfoilEditor",
-                                  sections=[index (sec) for sec in not_bezier])
-                return step
-
-            # P2 - no dihedral kink
-
-            s_out = np.linspace (0.0, self.span, 50)[1:]                # without the root - bisector to the left half
-            gamma = np.asarray (sections.dihedral_gamma_at (s_out), dtype=float)
-            if np.ptp (gamma) > 1e-9:
-                step.add_message (Status.ERROR, "P2_DIHEDRAL_KINK", "Dihedral changes along the span - not supported yet")
-
-            # P4 - same number of control points (recommended)
-
-            masters = [Airfoil_Solid.from_airfoil (sec.airfoil) for sec in defining]
-            if len ({a.degrees for a in masters}) > 1:
-                step.add_message (Status.WARNING, "P4_NCP_DIFFERENT",
-                                  "Different number of control points: " +
-                                  ", ".join (f"{a.name} {a.degrees[0] + 1}/{a.degrees[1] + 1}" for a in masters),
-                                  sections=[index (sec) for sec in defining])
-
-            # P5 - G2 at the LE
-
-            for sec, a in zip (defining, masters):
-                k_up, k_lo = a.le_curvature
+                k_up, k_lo = Airfoil_Solid.from_airfoil (sec.airfoil).le_curvature
                 if abs (k_up - k_lo) > LE_CURV_TOL:
-                    step.add_message (Status.ERROR, "P5_LE_CURVATURE",
-                                      f"Section {index (sec)} (y = {sec.x:.0f} mm), airfoil '{a.name}': LE curvature upper "
-                                      f"{k_up:.1f} / lower {k_lo:.1f} differ by {abs (k_up - k_lo):.1f} (limit {LE_CURV_TOL}) "
-                                      f"- match the airfoil to G2 at the LE in AirfoilEditor",
-                                      sections=[index (sec)])
-        return step
+                    msgs.append (Solid_Message (Status.ERROR, "P5_LE_CURVATURE", f"LE curvature {k_up:.0f} / {k_lo:.0f}",
+                                                help=f"The LE curvature of upper and lower side must match (max. difference {LE_CURV_TOL:.0f}). "
+                                                     f"Adjust the Bezier curves in AirfoilEditor.",
+                                                sections=[i]))
+
+        # dihedral kink - the root is the bisector to the left half
+
+        defining = [sec for sec in sections if sec.defines_dihedral and not sec.is_tip]
+        for inner, sec in zip (defining[:-1], defining[1:]):
+            if abs (sec.dihedral - inner.dihedral) > 1e-6:
+                msgs.append (Solid_Message (Status.ERROR, "P2_DIHEDRAL_KINK", f"dihedral {inner.dihedral:g}° / {sec.dihedral:g}°",
+                                            help="A change of the dihedral along the span is not supported yet.",
+                                            span_range=(sec.x, sec.x)))
 
 
-    # ----- step 2 -----------------------------------------------------------
+    # ----- pre-check: section airfoils ---------------------------------------
 
 
-    def prepare_sections (self) -> Step_Result:
+    def _prepare_sections (self, msgs: list[Solid_Message]):
         """
         Master airfoils of the defining sections, elevated to a common degree per side,
         TE gap weights and panels - then the checks of the strak kinks and of the tip zone.
         """
-        with self._run_step ("Prepare section airfoils") as step:
-            defining = [sec for sec in self.planform.wingSections.without_for_panels if sec.defines_airfoil]
-            masters  = [Airfoil_Solid.from_airfoil (sec.airfoil) for sec in defining]
+        defining = [sec for sec in self.planform.wingSections.without_for_panels if sec.defines_airfoil]
+        masters  = [Airfoil_Solid.from_airfoil (sec.airfoil) for sec in defining]
 
-            degree_upper = max (a.degrees[0] for a in masters)
-            degree_lower = max (a.degrees[1] for a in masters)
-            airfoils     = [a.elevated (degree_upper, degree_lower) for a in masters]
+        degree_upper = max (a.degrees[0] for a in masters)
+        degree_lower = max (a.degrees[1] for a in masters)
+        airfoils     = [a.elevated (degree_upper, degree_lower) for a in masters]
 
-            self._sections = Solid_Sections (airfoils     = airfoils,
-                                             x            = np.array ([sec.x  for sec in defining], dtype=float),
-                                             cn           = np.array ([sec.cn for sec in defining], dtype=float),
-                                             degree_upper = degree_upper,
-                                             degree_lower = degree_lower,
-                                             te_weights   = airfoils[0].te_gap_weights (self.x_blend))
-            self.panels    = self._make_panels ()
+        self._sections = Solid_Sections (airfoils     = airfoils,
+                                         x            = np.array ([sec.x  for sec in defining], dtype=float),
+                                         cn           = np.array ([sec.cn for sec in defining], dtype=float),
+                                         degree_upper = degree_upper,
+                                         degree_lower = degree_lower,
+                                         te_weights   = airfoils[0].te_gap_weights (self.x_blend))
+        self.panels    = self._make_panels ()
 
-            step.add_values (degrees=f"{degree_upper} / {degree_lower}", panels=len (self.panels))
-
-            self._check_strak_kinks (step)
-            self._check_tip_zone (step)
-        return step
+        if self.smooth_strak:
+            self._smooth_strak ()
+        self._check_strak_kinks (msgs)
+        self._set_tip_zone ()
+        self._check_tip_chord (msgs)
 
 
     @property
     def sections (self) -> Solid_Sections:
-        """Step 2 - master airfoils of the defining sections."""
+        """Master airfoils of the defining sections - set by the pre-check."""
         if self._sections is None:
             raise RuntimeError ("Section airfoils not prepared")
         return self._sections
 
 
-    def _check_strak_kinks (self, step: Step_Result):
+    @property
+    def _or_smooth (self) -> str:
+        """Addition to a help text - if smooth strak isn't used yet."""
+        return "" if self.smooth_strak else " or switch on 'Smooth strak'"
+
+
+    def _smooth_strak (self):
+        """
+        Smooth strak (design §5.5) - rounds the kinks of PC2's linear strak at the inner sections by a
+        closed-form correction of the blend weights (Kink_Rounding). The airfoils stay exact at the sections,
+        outside the roundings it is PC2's strak - the max. deviation is smooth_dev_max.
+        """
+        x = self.sections.x
+        if len (x) < 3:
+            return                                                      # no inner section - no kink
+
+        # one rounding per inner section - inboard / outboard at most SMOOTH_R_FRAC of the interval,
+        #   so neighbouring roundings don't overlap and root and tip stay exact
+
+        intervals = np.diff (x)
+        h         = 1e-3                                                # for the slopes of PC2's strak [mm]
+        smooth    = []
+        for i in range (1, len (x) - 1):
+            w_0   = self._strak_weights (x[i])
+            d_in  = (w_0 - self._strak_weights (x[i] - h)) / h
+            d_out = (self._strak_weights (x[i] + h) - w_0) / h
+            smooth.append (Kink_Rounding.of_kink (x[i], d_in, d_out,
+                                                  radius_in  = min (SMOOTH_R, SMOOTH_R_FRAC * intervals[i-1]),
+                                                  radius_out = min (SMOOTH_R, SMOOTH_R_FRAC * intervals[i])))
+        radius = max (max (kr.radius_in, kr.radius_out) for kr in smooth)
+        self._sections = self.sections._replace (smooth=tuple (smooth), smooth_radius=radius)
+
+        # deviation from PC2's strak
+
+        airfoils = self.sections.airfoils
+        x_c      = np.linspace (0.01, 0.99, 99)
+        dev_max  = 0.0
+        for kr in smooth:
+            s_test = np.concatenate ((kr.x - kr.radius_in  * np.linspace (0.05, 0.95, 10),
+                                      kr.x + kr.radius_out * np.linspace (0.05, 0.95, 10)))
+            for s_i in s_test:
+                w_l = self._strak_weights (s_i)
+                z_s = np.concatenate (Airfoil_Solid.weighted (airfoils, w_l + kr.correction (s_i), "smooth").z_at (x_c))
+                z_l = np.concatenate (Airfoil_Solid.weighted (airfoils, w_l, "strak").z_at (x_c))
+                dev_max = max (dev_max, float (np.max (np.abs (z_s - z_l))) * self.chord_at (s_i))
+
+        self.smooth_dev_max = dev_max
+
+
+    def _check_strak_kinks (self, msgs: list[Solid_Message]):
         """
         Spanwise kink of the PC2 strak at interior sections - change of the surface angle
         (upper and lower side, along the chord) between just inboard and just outboard.
@@ -629,71 +654,71 @@ class Wing_Solid:
             if angle > KINK_ANGLE_INFO:
                 status = Status.WARNING if angle > KINK_ANGLE_WARN else Status.INFO
                 index  = [j for j, sec in enumerate (wing_sections) if abs (sec.x - x[i]) < EPSILON]
-                step.add_message (status, "STRAK_KINK",
-                                  f"Strak kink at y = {x[i]:.0f} mm, airfoil '{self.sections.airfoils[i].name}': "
-                                  f"surface angle changes by {angle:.1f}° - consider a longer transition, "
-                                  f"an additional section or a more similar airfoil",
-                                  sections=index, span_range=(x[i], x[i]))
-        step.add_values (kink_max_deg=round (angle_max, 2))
+                msgs.append (Solid_Message (status, "STRAK_KINK", f"kink {angle:.1f}°",
+                                            help="The surface has a kink at a wing section. Use a longer transition, "
+                                                 f"an additional section or a more similar airfoil{self._or_smooth}.",
+                                            sections=index))
+        self.kink_max = angle_max
 
 
-    def _check_tip_zone (self, step: Step_Result):
-        """
-        Zone at the tip where the TE gap ramp is blended into a linear shear (tip_rule) and where the
-        PC2 airfoils are thinner than t_min (design §6.2) - the TE gap is kept constant up to the tip,
-        so these airfoils are opened by the gap. Report only - no error.
-        """
-        span          = self.span
-        self.tip_zone = Tip_Zone (span, span, span)
+    def _set_tip_zone (self):
+        """Zone at the tip where the TE gap ramp is blended into a linear shear (tip_rule, design §6.2)."""
+        self.tip_zone = Tip_Zone (self.span, self.span)
         if self.te_gap is None:
             return
 
-        t_abs = lambda s: self._thickness_at (s)
-        shear = lambda s: self.tip_rule (t_abs (s))[1]
-        t_tip = t_abs (span)
-        if shear (span) <= 0.0:
+        # both scans start at the same positions - so the (slow) thickness is cached
+
+        t_abs = lru_cache (maxsize=None) (lambda v: self._thickness_at (float (self.s_of_v (v)), v))
+        shear = lambda v: self.tip_rule (t_abs (v))[1]
+        if shear (1.0) > 0.0:
+            self.tip_zone = Tip_Zone (s_zone  = self._outermost (lambda v: shear (v) <= 0.0),
+                                      s_shear = self._outermost (lambda v: shear (v) < 1.0))
+
+
+    def _check_tip_chord (self, msgs: list[Solid_Message]):
+        """
+        Tip airfoil at least as thick as the TE gap (no pure shear at the tip) - else recommend a tip chord.
+        Only a hint - the gap is constant up to the tip, so it opens a thinner airfoil.
+        """
+        if self.te_gap is None:
             return
 
-        s_zone  = self._outermost (lambda s: shear (s) <= 0.0)
-        s_shear = self._outermost (lambda s: shear (s) < 1.0)
-        s_thin  = self._outermost (lambda s: t_abs (s) >= self.t_min)
-        self.tip_zone = Tip_Zone (s_thin, s_zone, s_shear)
-        step.add_values (s_zone=round (s_zone, 1), s_shear=round (s_shear, 1), t_tip_mm=round (t_tip, 2))
-
-        if t_tip < self.t_min:
-            text = (f"a linear shear outboard of y = {s_shear:.1f} mm" if s_shear < span
-                    else f"{shear (span):.0%} linear shear at the tip")
-            step.add_message (Status.INFO, "TIP_THIN",
-                              f"PC2 airfoils thinner than {self.t_min:.1f} mm outboard of y = {s_thin:.1f} mm - "
-                              f"opened by the constant TE gap of {self.te_gap:.2f} mm, {text} "
-                              f"(PC2 thickness {t_tip:.2f} mm at the tip)",
-                              span_range=(s_thin, span))
+        chord = self.chord_at (self.span)
+        t_tip = self._thickness_at (self.span, 1.0)
+        t_rec = self.te_gap / TIP_SHEAR_TO
+        where = (self.span, self.span)
+        if t_tip >= t_rec:
+            msgs.append (Solid_Message (Status.OK, "TIP_CHORD", f"tip chord {chord:.1f} mm", span_range=where))
+        else:
+            chord_rec = np.ceil (chord * t_rec / t_tip)
+            msgs.append (Solid_Message (Status.INFO, "TIP_CHORD", f"tip chord {chord:.1f} mm - better {chord_rec:.0f} mm",
+                                        help=f"With a tip chord of {chord_rec:.0f} mm the tip airfoil is as thick as the trailing edge "
+                                             f"({self.te_gap:.1f} mm). A thinner tip can hardly be milled.",
+                                        span_range=where))
 
 
-    # ----- step 3 -----------------------------------------------------------
+    # ----- build: span stations ----------------------------------------------
 
 
-    def build_stations (self) -> Step_Result:
+    def _build_stations (self, msgs: list[Solid_Message]):
         """Dense span stations of each panel - placement, blended airfoil with TE gap, 3D control points."""
-        with self._run_step ("Build span stations") as step:
-            for panel in self.panels:
-                v, s       = self._station_positions (panel)
-                placements = [self.placement_at (si, vi) for si, vi in zip (s, v)]
-                airfoils   = [self.airfoil_at_station (p) for p in placements]
-                cps        = [p.cpoints_3d (a) for p, a in zip (placements, airfoils)]
+        for panel in self.panels:
+            v, s       = self._station_positions (panel)
+            placements = [self.placement_at (si, vi) for si, vi in zip (s, v)]
+            airfoils   = [self.airfoil_at_station (p) for p in placements]
+            cps        = [p.cpoints_3d (a) for p, a in zip (placements, airfoils)]
 
-                panel.set_stations (Panel_Stations (s, v, placements, airfoils,
-                                                    data_upper = np.stack ([u for u, _ in cps], axis=1),
-                                                    data_lower = np.stack ([l for _, l in cps], axis=1)))
+            panel.set_stations (Panel_Stations (s, v, placements, airfoils,
+                                                data_upper = np.stack ([u for u, _ in cps], axis=1),
+                                                data_lower = np.stack ([l for _, l in cps], axis=1)))
 
-                for p, a in zip (placements, airfoils):
-                    if a.sides_cross ():
-                        step.add_message (Status.ERROR, "SIDES_CROSS", f"Upper and lower side cross at y = {p.s:.0f} mm",
-                                          span_range=(p.s, p.s))
-                        break
-
-            step.add_values (stations=sum (len (p.stations.s) for p in self.panels))
-        return step
+            for p, a in zip (placements, airfoils):
+                if a.sides_cross ():
+                    msgs.append (Solid_Message (Status.ERROR, "SIDES_CROSS", "sides cross",
+                                                help="Upper and lower side of the airfoil cross. Check the airfoils around this position.",
+                                                span_range=(p.s, p.s)))
+                    break
 
 
     def placement_at (self, s: float, v: float | None = None) -> Station_Placement:
@@ -755,90 +780,74 @@ class Wing_Solid:
         return self.te_gap, r**3 * (r * (r * 6.0 - 15.0) + 10.0)
 
 
-    @property
-    def t_min (self) -> float:
-        """Thickness [mm] below which an airfoil is noticeably opened by the TE gap (0.0 without te_gap)."""
-        return (self.te_gap or 0.0) / TE_GAP_MAX_RATIO
+    # ----- build: span fit ---------------------------------------------------
 
 
-    # ----- step 4 -----------------------------------------------------------
-
-
-    def fit_span (self) -> Step_Result:
+    def _fit_span (self, msgs: list[Solid_Message]):
         """Least squares cubic span fit of all control point columns of each panel with adaptive knots."""
-        with self._run_step ("Fit span surfaces") as step:
-            for panel in self.panels:
-                panel.set_fit (self._fit_panel (panel))
+        for panel in self.panels:
+            panel.set_fit (self._fit_panel (panel))
 
-                if panel.fit.max_dev > SPAN_FIT_TOL:
-                    step.add_message (Status.WARNING, "FIT_TOL",
-                                      f"Span fit surface deviation {panel.fit.max_dev:.3f} mm at y = {panel.fit.max_at:.0f} mm "
-                                      f"> {SPAN_FIT_TOL} mm", span_range=(panel.fit.max_at, panel.fit.max_at))
-                if panel.fit.max_fold > TIP_FOLD_TOL:
-                    step.add_message (Status.WARNING, "TIP_FOLD",
-                                      f"Span fit folds by {panel.fit.max_fold:.4f} mm beyond the tip plane",
-                                      span_range=(self.tip_zone.s_zone, self.span))
-                logger.debug (f"Span fit panel {panel.index}: {panel.fit.n_knots} interior knots, "
-                              f"max deviation {panel.fit.max_dev:.4f} mm at {panel.fit.max_at:.0f} mm")
-
-            step.add_values (knots=sum (p.fit.n_knots for p in self.panels),
-                             max_dev_mm=round (self.fit_max_dev, 4), max_dev_at=round (self.fit_max_at, 1))
-        return step
+            if panel.fit.max_dev > SPAN_FIT_TOL:
+                msgs.append (Solid_Message (Status.WARNING, "FIT_TOL", f"deviation {panel.fit.max_dev:.3f} mm",
+                                            help=f"The solid deviates by more than {SPAN_FIT_TOL} mm from PC2's strak. "
+                                                 f"Use more similar airfoils{self._or_smooth}.",
+                                            span_range=(panel.fit.max_at, panel.fit.max_at)))
+            if panel.fit.max_fold > TIP_FOLD_TOL:
+                msgs.append (Solid_Message (Status.WARNING, "TIP_FOLD", f"fold {panel.fit.max_fold:.4f} mm",
+                                            help="The surface folds slightly at the tip. Try a larger tip chord.",
+                                            span_range=(self.tip_zone.s_zone, self.span)))
+            logger.debug (f"Span fit panel {panel.index}: {panel.fit.n_knots} interior knots, "
+                          f"max deviation {panel.fit.max_dev:.4f} mm at {panel.fit.max_at:.0f} mm")
 
 
-    # ----- step 5 -----------------------------------------------------------
+    # ----- build: B-rep ------------------------------------------------------
 
 
-    def build_solid (self) -> Step_Result:
+    def _build_breps (self, msgs: list[Solid_Message]):
         """B-rep of each panel - 5 faces."""
-        with self._run_step ("Build solid") as step:
-            for panel in self.panels:
-                panel.set_brep (Brep (panel.fit.upper, panel.fit.lower))
-                for problem in panel.brep.check ():
-                    step.add_message (Status.ERROR, "TOPOLOGY", problem)
-            step.add_values (faces=sum (len (p.brep.faces) for p in self.panels))
-        return step
+        for panel in self.panels:
+            panel.set_brep (Brep (panel.fit.upper, panel.fit.lower))
+            for problem in panel.brep.check ():
+                msgs.append (Solid_Message (Status.ERROR, "TOPOLOGY", "invalid solid", help=f"Internal error - {problem}"))
 
 
-    # ----- step 6 -----------------------------------------------------------
+    # ----- build: quality ----------------------------------------------------
 
 
-    def assess_quality (self) -> Step_Result:
+    def _assess_quality (self, msgs: list[Solid_Message]):
         """
         Final checks on the fitted surfaces at all stations - LE G1 angle, relative LE curvature
         difference upper / lower (G2, not enforced between the sections - design §5.4), volume.
         """
-        with self._run_step ("Assess quality") as step:
-            g1_max, g1_at, g2_max, g2_at = 0.0, 0.0, 0.0, 0.0
-            for panel in self.panels:
-                for w, placement in zip (panel.stations_w, panel.stations.placements):
-                    airfoil = self._fitted_airfoil (panel, w, placement)
+        g1_max, g1_at, g2_max, g2_at = 0.0, 0.0, 0.0, 0.0
+        for panel in self.panels:
+            for w, placement in zip (panel.stations_w, panel.stations.placements):
+                airfoil = self._fitted_airfoil (panel, w, placement)
 
-                    angle = airfoil.le_angle
-                    if angle > g1_max:
-                        g1_max, g1_at = angle, placement.s
+                angle = airfoil.le_angle
+                if angle > g1_max:
+                    g1_max, g1_at = angle, placement.s
 
-                    k_up, k_lo = airfoil.le_curvature
-                    rel = abs (k_up - k_lo) / ((k_up + k_lo) / 2.0)
-                    if rel > g2_max:
-                        g2_max, g2_at = rel, placement.s
+                k_up, k_lo = airfoil.le_curvature
+                rel = abs (k_up - k_lo) / ((k_up + k_lo) / 2.0)
+                if rel > g2_max:
+                    g2_max, g2_at = rel, placement.s
 
-            if g1_max > LE_G1_ANGLE_WARN:
-                step.add_message (Status.WARNING, "LE_G1",
-                                  f"LE tangent kink {g1_max:.2f}° at y = {g1_at:.0f} mm (limit {LE_G1_ANGLE_WARN}°)",
-                                  span_range=(g1_at, g1_at))
+        if g1_max > LE_G1_ANGLE_WARN:
+            msgs.append (Solid_Message (Status.WARNING, "LE_G1", f"LE kink {g1_max:.2f}°",
+                                        help="Upper and lower side have a kink at the LE. Check the airfoils around this position.",
+                                        span_range=(g1_at, g1_at)))
 
-            status = Status.WARNING if g2_max > LE_CURV_REL_WARN else Status.INFO
-            step.add_message (status, "LE_G2",
-                              f"LE curvature upper / lower differs by max. {g2_max:.1%} at y = {g2_at:.0f} mm"
-                              + (f" (limit {LE_CURV_REL_WARN:.0%}) - more similar airfoils or a longer transition"
-                              if status == Status.WARNING else ""),
-                              span_range=(g2_at, g2_at))
+        if g2_max > LE_CURV_REL_WARN:
+            msgs.append (Solid_Message (Status.WARNING, "LE_G2", f"LE curvature jump {g2_max:.0%}",
+                                        help="The LE curvature of upper and lower side differs between the sections. "
+                                             "Use more similar airfoils or a longer transition.",
+                                        span_range=(g2_at, g2_at)))
 
-            self.volume = mesh_volume (*self.mesh (N_VOLUME_U, N_VOLUME_V))
-            step.add_values (le_g1_max_deg=round (g1_max, 3), le_g2_max_rel=round (g2_max, 4),
-                             volume_cm3=round (self.volume / 1000.0, 2))
-        return step
+        self.le_g1_max = g1_max
+        self.le_g2_max = g2_max
+        self.volume    = mesh_volume (*self.mesh (N_VOLUME_U, N_VOLUME_V))
 
 
     # ----- results ----------------------------------------------------------
@@ -914,45 +923,6 @@ class Wing_Solid:
     # ----- private ----------------------------------------------------------
 
 
-    def _reset_steps (self, i_from: int):
-        """New (PENDING) results for the steps from index i_from on."""
-        self._steps[i_from:] = [Step_Result (name) for name in STEP_NAMES[i_from:]]
-
-
-    @contextmanager
-    def _run_step (self, name: str) -> Iterator[Step_Result]:
-        """
-        Run the build step 'name' - the step body is the with block and reports to the yielded Step_Result.
-
-        Its predecessors must be done, the following steps are reset to PENDING, time and status are set.
-        An exception in the step becomes an ERROR message - with DEV_MODE it is raised (debugging).
-        """
-        i = STEP_NAMES.index (name)
-        for prev in self._steps[:i]:
-            if not prev.is_done:
-                raise RuntimeError (f"Build step '{name}' needs '{prev.name}' to be done")
-
-        self._reset_steps (i)
-        step        = self._steps[i]
-        step.status = Step_Status.RUNNING
-        t0 = time.perf_counter ()
-        try:
-            yield step
-        except Exception as exc:                                        # robust for the UI - report as error
-            if DEV_MODE:
-                step.status = Step_Status.ERROR
-                raise
-            logger.exception (f"Build step '{name}' failed")
-            step.add_message (Status.ERROR, "EXCEPTION", f"{name}: {exc}")
-
-        step.time   = time.perf_counter () - t0
-        step.status = Step_Status.of_messages (step.messages)
-        if DEV_MODE:
-            logger.info (str (step))
-        else:
-            logger.debug (str (step))
-
-
     def _make_panels (self) -> list[Solid_Panel]:
         """Panels between dihedral kinks - one panel as long as kinks are not supported (P2)."""
         bounds = [0.0, self.span]
@@ -968,21 +938,21 @@ class Wing_Solid:
         return Airfoil_Solid (upper, lower, f"solid_{placement.s:.0f}")
 
 
-    def _thickness_at (self, s: float) -> float:
-        """Max. thickness [mm] of the blended PC2 airfoil at span position s - without tip rule."""
-        return self._blended (s, self.cn_at (s)).max_thickness * self.chord_at (s)
+    def _thickness_at (self, s: float, v: float | None = None) -> float:
+        """Max. thickness [mm] of the blended PC2 airfoil at span position s (span parameter v, if known) - without tip rule."""
+        return self._blended (s, self.cn_at (s, v)).max_thickness * self.chord_at (s, v)
 
 
     def _outermost (self, condition: Callable[[float], bool]) -> float:
-        """Outermost span position [mm] where condition (s) holds - scan in v from the tip, then bisect."""
+        """Outermost span position [mm] where condition (v) holds - scan in v from the tip, then bisect."""
         v_grid = np.linspace (1.0, 0.0, 201)
-        i_in   = next ((i for i, v in enumerate (v_grid) if condition (float (self.s_of_v (v)))), len (v_grid) - 1)
+        i_in   = next ((i for i, v in enumerate (v_grid) if condition (float (v))), len (v_grid) - 1)
         if i_in == 0:
             return self.span                                            # holds at the tip
         a, b = float (v_grid[i_in]), float (v_grid[i_in - 1])           # condition at a, not at b
-        for _ in range (40):
+        for _ in range (24):                                            # < 1e-6 mm
             m = (a + b) / 2.0
-            a, b = (m, b) if condition (float (self.s_of_v (m))) else (a, m)
+            a, b = (m, b) if condition (m) else (a, m)
         return float (self.s_of_v (a))
 
 
@@ -1010,21 +980,47 @@ class Wing_Solid:
 
 
     def _blended (self, s: float, cn: float) -> Airfoil_Solid:
-        """Blended master airfoil at span position s - like Wing_3d._blend_partners."""
+        """Blended master airfoil at span position s - smooth strak or PC2's linear strak."""
+        airfoils = self.sections.airfoils
+        x        = self.sections.x
+        i        = int (np.argmin (np.abs (x - s)))
+        if abs (s - x[i]) < EPSILON:
+            return airfoils[i]
+        for kr in self.sections.smooth:
+            if kr.contains (s):
+                w = self._strak_weights (s, cn) + kr.correction (s)
+                return Airfoil_Solid.weighted (airfoils, w, f"smooth_strak_{s:.1f}")
+
+        i_left, t = self._strak_partners (s, cn)
+        if t <= 0.0:
+            return airfoils[i_left]
+        return Airfoil_Solid.blend (airfoils[i_left], airfoils[i_left + 1], t)
+
+
+    def _strak_partners (self, s: float, cn: float) -> tuple[int, float]:
+        """PC2's linear strak at s - like Wing_3d._blend_partners: index of the inboard master and blend fraction t."""
         x = self.sections.x
         i_left = max (0, int (np.searchsorted (x, s + EPSILON, side="right")) - 1)
-        left   = self.sections.airfoils[i_left]
         if i_left == len (x) - 1 or abs (s - x[i_left]) < EPSILON:
-            return left
+            return i_left, 0.0
+        if self.sections.airfoils[i_left].name == self.sections.airfoils[i_left + 1].name:
+            return i_left, 0.0
 
-        right = self.sections.airfoils[i_left + 1]
-        if left.name == right.name:
-            return left
         if self.sections.cn[i_left] == self.sections.cn[i_left + 1]:
             t = (s - x[i_left]) / (x[i_left + 1] - x[i_left])
         else:
             t = (cn - self.sections.cn[i_left]) / (self.sections.cn[i_left + 1] - self.sections.cn[i_left])
-        return Airfoil_Solid.blend (left, right, float (np.clip (t, 0.0, 1.0)))
+        return i_left, float (np.clip (t, 0.0, 1.0))
+
+
+    def _strak_weights (self, s: float, cn: float | None = None) -> np.ndarray:
+        """Weights of the master airfoils of PC2's linear strak at s (cn: relative chord at s, if known)."""
+        i_left, t = self._strak_partners (s, self.cn_at (s) if cn is None else cn)
+        w = np.zeros (len (self.sections.x))
+        w[i_left] = 1.0 - t
+        if t > 0.0:
+            w[i_left + 1] = t
+        return w
 
 
     def _fit_panel (self, panel: Solid_Panel) -> Panel_Fit:

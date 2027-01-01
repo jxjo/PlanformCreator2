@@ -18,6 +18,7 @@ import pyqtgraph as pg
 from airfoileditor.base.math_util             import interpolate
 from airfoileditor.base.artist                import *
 from airfoileditor.base.common_utils          import *
+from airfoileditor.base.widgets               import Widget, style
 from airfoileditor.model.airfoil              import GEO_BASIC
 from airfoileditor.model.polar_set            import *
 
@@ -28,6 +29,7 @@ from ..model.planform           import (Planform, N_Distrib_Bezier,
 from ..model.image_definition   import Image_Definition
 from ..model.VLM_wing           import VLM_OpPoint, VLM_Polar, VLM_Var, VLM_Wing, VLM_KPI, RE_MIN
 from ..model.planform_mesh      import Planform_Mesh, Mesh_Strategy
+from ..model.wing_solid         import Status, Solid_Message, Wing_Solid
 
 
 import logging
@@ -51,8 +53,15 @@ COLOR_SECTION       = QColor ('deeppink')
 COLOR_EXTRA_SECTION = QColor ('gold').darker (120)
 COLOR_REF_PC2       = QColor ('magenta').darker(120)
 
-COLOR_WARNING       = QColor ('orange')
-COLOR_CRITICAL      = QColor ('orangered')
+
+def style_color (aStyle : style, background : bool = False) -> QColor:
+    """ 
+    Color of the common widget style (e.g. style.WARNING) - so it's the same in artists, widgets and toaster.
+    Taken from the dark theme as diagrams are always dark. Returns a new QColor which may be modified.
+    """
+    index = Widget.DARK_INDEX + (Widget.BG_INDEX_OFFSET if background else 0)
+    return QColor (aStyle.value [index])
+
 
 
 _VLM_VAR_BASE = {VLM_Var.CL, VLM_Var.CD,                                # 'plain/total' family vars
@@ -1137,7 +1146,7 @@ class VLM_Panels_Artist (Abstract_Artist_Planform):
                 for line in self.mesh_strategy.c_diff_lines ():
 
                     x, y = line[0], line[1]
-                    color = COLOR_WARNING  
+                    color = style_color (style.WARNING)
                     color.setAlphaF (0.6)
                     self._plot_dataItem  (x, y, pen=pg.mkPen(color, width=6), name="Chord difference", antialias=False, zValue=1)        
 
@@ -1663,12 +1672,11 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
             # tip area will have extra color 
             tip_mask = results [VLM_Var.Y] >= 0.95 * vlm_wing.sections_y[-1]
 
-        for stripe_mask, stripe_color in ((mask & ~tip_mask, COLOR_CRITICAL),
-                                          (mask & tip_mask, COLOR_WARNING)):
+        for stripe_mask, color in ((mask & ~tip_mask, style_color (style.ERROR)),
+                                   (mask & tip_mask,  style_color (style.WARNING))):
             if not np.any (stripe_mask):
                 continue
             masked_values = np.where (np.repeat (stripe_mask, points_per_stripe), values, np.nan)
-            color = QColor (stripe_color)
             color.setAlphaF (0.6)
 
             pen = pg.mkPen (color, width=width)
@@ -1713,7 +1721,7 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
                 if i == len(section_polars) - 1:
                     text = f"Re {text} is too low"
                     anchor = (0.1, 2.0)
-                re_label_color = COLOR_WARNING 
+                re_label_color = style_color (style.WARNING)
             else:
                 re_label_color = color_re
             self._plot_point (x[i], cl_max, color=re_label_color, textFill="black", size=0,
@@ -1837,7 +1845,7 @@ class VLM_OpPoint_Artist (Abstract_Artist_Planform):
         stall_or_close = np.any (aero_results [VLM_Var.MAX_MASK])
         if stall_or_close:
             stall_text = "Stall starting" if stall_or_close and not stall else "Stall"
-            self._plot_point (x, y, size=0, text=stall_text, textColor= COLOR_CRITICAL, 
+            self._plot_point (x, y, size=0, text=stall_text, textColor=style_color (style.ERROR), 
                                 anchor=(0.5,1.2))
         #-- bottom: info text
 
@@ -3620,6 +3628,144 @@ class Airfoil_Name_Artist (Abstract_Artist_Planform):
                 self._plot_point (point_x, point_y, color=color, size=0, text=name, 
                                   textColor=color, textFill=textFill,anchor=anchor, angle=angle,
                                   ensureInBounds=True)
+
+
+
+class Solid_Messages_Artist (Abstract_Artist_Planform):
+    """
+    Plot the messages of a Wing_Solid (pre-check, build) on the planform - what is ok, what is wrong and where
+        - airfoil names of the sections on a colored background (worst message of the section) with the message text
+          - green if everything is fine
+        - messages at a span position or range: a line from LE to TE or a band with the message text below
+    Generic - it knows nothing about the individual message codes. What to do is shown in the view panel
+    """
+
+    COLOR_PENDING = QColor ('gray')                             # pre-check not run yet
+    STYLE_STATUS  = {Status.OK      : style.GOOD,               # common colors of widgets and toaster
+                     Status.INFO    : style.HINT,
+                     Status.WARNING : style.WARNING,
+                     Status.ERROR   : style.ERROR}
+
+    LABEL_DIST    = 0.15                                        # labels closer than this are stacked [half span]
+
+    def __init__ (self, *args, solid_fn = None, **kwargs):
+        """
+        Args:
+            solid_fn: returns the Wing_Solid whose messages are plotted - None: no messages
+        """
+        self._solid_fn = solid_fn
+        super().__init__ (*args, **kwargs)
+
+
+    @property
+    def wing_solid (self) -> Wing_Solid | None:
+        return self._solid_fn () if callable (self._solid_fn) else None
+
+
+    def _plot (self): 
+
+        solid    = self.wing_solid
+        checked  = solid is not None and solid.is_pre_checked
+        messages = solid.messages if checked else []
+
+        self._plot_sections  (messages, checked)
+        self._plot_locations ([m for m in messages if not m.sections and m.span_range is not None])
+
+
+    def _plot_sections (self, messages: list[Solid_Message], checked: bool):
+        """ section lines and airfoil names colored by the worst message of the section - with its text """
+
+        dy = None
+        for section in self.wingSections_to_show:
+
+            isec      = self.wingSections.index (section)
+            sec_msgs  = [m for m in messages if isec in m.sections]
+            if not (section.defines_airfoil or sec_msgs):
+                continue                                                    # strak section without message
+
+            x, y = section.line ()
+            if dy is None:
+                dy = (y[1] - y[0]) / 4                                      # constant label offset - root first
+
+            # the missing file - and not the airfoil it was replaced with
+
+            if section.airfoil_file_missing:
+                text = Path (section.airfoil_file_missing).stem
+            else:
+                text = section.airfoil_nick_name if self.wing.airfoil_use_nick else section.airfoil.name
+            if sec_msgs:
+                text = f"{text}: {', '.join (m.text for m in sec_msgs)}"
+
+            status = Solid_Message.worst_status (sec_msgs) if checked else None
+            color  = self._status_color (status)
+
+            self._plot_dataItem (x, y, pen=pg.mkPen (color, width=1.5), antialias=True, zValue=2)
+            self._plot_label (x[0], y[0] - dy, text, status, anchor=(0.0,1.0), angle=35.0)
+
+
+    def _plot_locations (self, messages: list[Solid_Message]):
+        """ span position of a message as line LE to TE, a span range as band - if OK only its text """
+
+        s_label, n_stacked = None, 0                                        # position of the former label
+
+        for m in sorted (messages, key=lambda m: sum (m.span_range)):
+
+            color  = self._status_color (m.status)
+            s0, s1 = sorted (m.span_range)
+            s_mid  = (s0 + s1) / 2
+
+            if m.status == Status.OK:
+                pass
+            elif s1 - s0 < 1e-6:                                            # position - line 
+                le, te = self.planform.le_te_at (s0)
+                line   = Qt.PenStyle.DashLine if m.status == Status.INFO else Qt.PenStyle.SolidLine
+                self._plot_dataItem ([s0, s0], [le, te], pen=pg.mkPen (color, width=1.5, style=line), 
+                                     antialias=True, zValue=4)
+            else:                                                           # range - band
+                s      = np.linspace (s0, s1, 30)
+                le, te = np.array ([self.planform.le_te_at (si) for si in s]).T
+                color.setAlphaF (0.6)
+                le_item = self._plot_dataItem (s, le, pen=pg.mkPen (color, width=1), zValue=1)
+                te_item = self._plot_dataItem (s, te, pen=pg.mkPen (color, width=1), zValue=1)
+                color.setAlphaF (0.25)
+                fill = pg.FillBetweenItem (le_item, te_item, brush=pg.mkBrush (color))
+                fill.setZValue (1)
+                self._add (fill)
+
+            # text below the TE - aligned to root and tip, stacked if close to the former one
+
+            span, dist = self.planform.span, self.LABEL_DIST * self.planform.span
+            n_stacked  = n_stacked + 1 if s_label is not None and s_mid - s_label < dist else 0
+            s_label    = s_mid
+
+            x_anchor   = 0.0 if s_mid < dist else 1.0 if s_mid > span - dist else 0.5
+            y          = max (self.planform.le_te_at (s)[1] for s in np.linspace (max (s_mid - dist, 0.0), min (s_mid + dist, span), 10))
+            self._plot_label (s_mid, y, m.text, m.status, anchor=(x_anchor, -0.3 - n_stacked))      # in label heights
+
+
+    def _status_color (self, status: Status | None, background: bool = False) -> QColor:
+        """ color of the common widget style for status - None: not checked yet """
+
+        if status is None:
+            return QColor (self.COLOR_PENDING)
+        return style_color (self.STYLE_STATUS [status], background=background)
+
+
+    def _plot_label (self, x: float, y: float, text: str, status: Status | None, **kwargs):
+        """ 
+        text on a background colored by status - None: not checked yet
+        A TextItem, as the label of _plot_point isn't taken into account by the auto range of the view
+        """
+
+        if status is None:
+            color, fill = self.COLOR_PENDING, QColor (0, 0, 0, 100)
+        else:
+            color, fill = QColor ('white'), self._status_color (status, background=True)
+
+        label = pg.TextItem (text, color=color, fill=pg.mkBrush (fill), ensureInBounds=True, **kwargs)
+        label.setPos (*self.t_fn (x, y))
+        label.setZValue (5)
+        self._add (label)
 
 
 

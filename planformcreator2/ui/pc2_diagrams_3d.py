@@ -6,16 +6,21 @@ import math
 from typing import TYPE_CHECKING, override
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QObject, QTimer
+from PyQt6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QVector3D
-from PyQt6.QtWidgets import QGraphicsItem, QWidget
+from PyQt6.QtWidgets import QApplication, QFileDialog, QGraphicsItem, QGridLayout, QVBoxLayout, QWidget
 
-from airfoileditor.base.artist import Artist, Text_Button
-from airfoileditor.base.diagram import Diagram_Item
-from airfoileditor.base.panels import Edit_Panel
+from airfoileditor.base.artist          import Artist, Text_Button
+from airfoileditor.base.diagram         import Diagram, Diagram_Item
+from airfoileditor.base.panels          import Container_Panel, Edit_Panel
+from airfoileditor.base.widgets         import (Button, CheckBox, Field, FieldF, Icon, Label, SpaceR, ToolButton,
+                                                button_style, style)
 
 from ..app_model import App_Model
 from ..model.VLM_wing import VLM_Wing
+from ..model.wing_exports import Exporter_STEP
+from ..model.wing_solid import Solid_Message, Status
+from .pc2_artists import Planform_Artist, Solid_Messages_Artist
 from .pc2_artists_3d import (
     GL,
     Artist_3d,
@@ -25,6 +30,7 @@ from .pc2_artists_3d import (
     Wing_Mesh_Artist_3d,
     Wing_Name_Artist_3d,
     Wing_Outline_Artist_3d,
+    Wing_Solid_Artist_3d,
     Wing_STL_Artist_3d,
     Wing_Surface_Artist_3d,
     gl,
@@ -34,6 +40,9 @@ if TYPE_CHECKING:
     from pyqtgraph.opengl import GLViewWidget
     from ..model.wing_3d import Wing_3d
     from ..model.wing_exports import Exporter_STL
+    from ..model.wing import Wing
+    from ..model.planform import Planform
+    from ..model.wing_solid import Wing_Solid
 
 logger = logging.getLogger(__name__)
 
@@ -91,6 +100,8 @@ class Diagram_Item_3D(Diagram_Item):
     fov_ortho   = 1                                     # field of view for (near) orthographic views
     initial_view : tuple[float, float, float] | None = None   # (elevation, azimuth, fov) of the first fit - None: as above
     grid_min_elevation = 3                              # hide grid below - it would be a line
+    TIP_VIEW    = (10, 80, 30)                          # tip close-up: (elevation, azimuth, fov) - behind, above, outboard
+    TIP_LENGTH  = 1.2                                   # tip close-up: span length shown in chord extents near the tip
     ROTATION_INTERVAL  = 16                             # auto rotation: ms between steps
     ROTATION_STEP      = 0.4                            # auto rotation: degrees per step
 
@@ -299,7 +310,6 @@ class Diagram_Item_3D(Diagram_Item):
             elevation, azimuth, fov = self.initial_view
 
         fov    = self.fov if fov is None else fov
-        center = (bounds[0] + bounds[1]) / 2.0
         elevation = self.elevation if elevation is None else elevation
         azimuth   = self.azimuth if azimuth is None else azimuth
 
@@ -307,13 +317,58 @@ class Diagram_Item_3D(Diagram_Item):
         self._refit_args = (elevation, azimuth, fov)
         self._fit_size   = self._gl_size() if self.gl_view.isVisible() else None
 
+        self._set_camera(bounds, elevation, azimuth, fov)
+        self._fit_axis(bounds)
+        self._update_grid_visibility()
+
+
+    def tip_view(self) -> None:
+        """
+        Close-up of the wing tip from behind, above and slightly outboard - fits the camera to
+        the plotted geometry of the outboard end (span y) - about TIP_LENGTH chord extents long.
+        """
+        bounds = self.data_bounds
+        if bounds is None:
+            return
+
+        # chord extent near the tip - the span length shown scales with it
+
+        y_tip      = float(bounds[1, 1])
+        tip_bounds = self._bounds_outboard(y_tip - 0.05 * float(bounds[1, 1] - bounds[0, 1]))
+        if tip_bounds is None:
+            return
+        extent_x   = float(tip_bounds[1, 0] - tip_bounds[0, 0])
+
+        # tight bounds of the geometry within the shown span length - margin outboard
+
+        tip_bounds = self._bounds_outboard(y_tip - extent_x * self.TIP_LENGTH)
+        tip_bounds[1, 1] = y_tip + extent_x * self.TIP_LENGTH * 0.2
+
+        self._refit_args = None                         # a close-up - keep it on resize
+        self._set_camera(tip_bounds, *self.TIP_VIEW)
+        self._update_grid_visibility()
+
+
+    def _bounds_outboard(self, y_min: float) -> np.ndarray | None:
+        """Union of the bounds of the plotted points of all shown artists with span y >= y_min."""
+        artists : list[Artist_3d] = self._artists
+        bounds = [artist.bounds_outboard(y_min) for artist in artists if artist.show]
+        bounds = [b for b in bounds if b is not None]
+        if not bounds:
+            return None
+        return np.array([np.min([b[0] for b in bounds], axis=0),
+                         np.max([b[1] for b in bounds], axis=0)])
+
+
+    def _set_camera(self, bounds: np.ndarray, elevation: float, azimuth: float, fov: float) -> None:
+        """Camera looking at the center of bounds - at a distance showing them completely."""
+        center = (bounds[0] + bounds[1]) / 2.0
+
         self.gl_view.opts["fov"] = fov
         self.gl_view.setCameraPosition(pos=QVector3D(*(float(c) for c in center)),
                                        distance=self._fit_distance(bounds, elevation, azimuth, fov),
                                        elevation=elevation,
                                        azimuth=azimuth)
-        self._fit_axis(bounds)
-        self._update_grid_visibility()
 
 
     def _fit_distance(self, bounds: np.ndarray, elevation: float, azimuth: float, fov: float) -> float:
@@ -381,7 +436,8 @@ class Diagram_Item_3D(Diagram_Item):
         buttons = [("Fit",   "Fit view to show all data",              self.fit_view),
                    ("Iso",   "Reset to initial view",                  self.setup_viewRange),
                    ("Top",   "View from top",                          lambda: self.setup_viewRange(elevation=90, azimuth=0, fov=self.fov_ortho)),
-                   ("Back",  "View from behind in flight direction",   lambda: self.setup_viewRange(elevation=0,  azimuth=0, fov=self.fov_ortho))]
+                   ("Back",  "View from behind in flight direction",   lambda: self.setup_viewRange(elevation=0,  azimuth=0, fov=self.fov_ortho)),
+                   ("Tip",   "Close-up of the wing tip from behind",   self.tip_view)]
 
         x = 5
         for text, tip, slot in buttons:
@@ -799,3 +855,564 @@ class Item_Wing_STL_3d(Diagram_Item_3D):
 
         title = '<span style="font-size: 12pt; color: whitesmoke">STL Preview</span>'
         super().plot_title(title=title, subtitle=subtitle, offset=(0,0), **kwargs)
+
+
+
+class Item_Wing_Solid_3d(Diagram_Item_3D):
+    """
+    3D item showing the smooth solid of a Wing_Solid once it is built - data object is a
+    callable returning the current Wing_Solid. Empty until the solid is generated.
+    """
+
+    name = "Solid Wing"
+
+
+    def __init__(self, *args, **kwargs):
+
+        self._fitted_solid = None                       # solid the camera was fitted to
+        super().__init__(*args, **kwargs)
+
+        self.setContentsMargins(20, 50, 20, 20)           # title and subtitle above and buttons below the GL view
+
+
+    @property
+    def wing_solid(self) -> Wing_Solid:
+        return self._dataObject() if callable(self._dataObject) else self._dataObject
+
+
+    @property
+    def built_solid(self) -> Wing_Solid | None:
+        """The Wing_Solid if it is built - else None."""
+        solid = self.wing_solid
+        return solid if solid is not None and solid.is_built else None
+
+
+    def _settings(self) -> dict:
+        return {}
+
+
+    def _set_settings(self, aDict: dict) -> None:
+        pass
+
+
+    def setup_artists(self) -> None:
+        self._add_artist(Wing_Solid_Artist_3d(self, lambda: self.built_solid))
+
+
+    @override
+    def refresh(self) -> None:
+        """Refresh - fit the camera to a newly built solid."""
+        super().refresh()
+
+        solid = self.built_solid
+        if solid is not None and solid is not self._fitted_solid and self.data_bounds is not None:
+            self._fitted_solid = solid
+            self.setup_viewRange()
+
+
+    def plot_title(self, **kwargs) -> None:
+        """Title with the dimensions and the volume of the solid."""
+
+        solid = self.built_solid
+        if solid is not None and self.data_bounds is not None:
+            x, y, z  = self.data_bounds[1] - self.data_bounds[0]
+            subtitle = (f"Half wing {y:.0f} x {x:.0f} x {z:.1f} mm - volume {solid.volume / 1000:.1f} cm³")
+        else:
+            subtitle = "Not generated yet"
+
+        super().plot_title(title=self.name, subtitle=subtitle, offset=(50,0), **kwargs)
+
+
+
+
+#-------------------------------------------------------------------------------
+# Diagram STEP - build the solid of the wing and export it as STEP file 
+#-------------------------------------------------------------------------------
+
+
+class Item_Planform_Check (Diagram_Item):
+    """ The planform with the messages of the solid at their location - green if everything is fine """
+
+    name         = "Pre-Check"
+    title        = "Pre-Check"
+    subtitle     = None
+
+    min_height   = 150 
+    show_coords  = False
+
+    def __init__(self, *args, solid_fn = None, **kwargs):
+        self._solid_fn = solid_fn
+        super().__init__(*args, **kwargs)
+
+
+    @property
+    def wing (self) -> Wing:
+        return self._dataObject() if callable (self._dataObject) else self._dataObject
+
+
+    @property
+    def planform (self) -> Planform:
+        return self.wing.planform
+
+
+    @override
+    def setup_artists (self):
+        """ create and setup the artists of self"""
+        self._add_artist (Planform_Artist       (self, lambda: self.planform, show_mouse_helper=False))
+        self._add_artist (Solid_Messages_Artist (self, lambda: self.planform, solid_fn=self._solid_fn))
+
+
+    @override
+    def setup_viewRange (self):
+        """ 
+        define view range of this plotItem - like Item_Planform. But auto range stays on until the user zooms, 
+        so the labels remain visible when the messages or the size of self change 
+        """
+        self.viewBox.setDefaultPadding (0.05)
+        self.viewBox.enableAutoRange ()
+        self.viewBox.setAspectLocked()
+        self.viewBox.invertY(True)
+        self.showGrid(x=True, y=True)
+
+
+
+class Diagram_Step (Diagram):
+    """ 
+    Diagram to build the smooth closed solid of the wing and to export it as STEP file (mold making) - design §8.4
+
+        - view panel: the panels Pre-Check, Solid Wing, Quality and Export 
+        - items:      the planform with the check results and - if OpenGL is available - the 3D solid
+
+    The Pre-Check runs when self is shown and again after a parameter of the solid changed, 
+    Generate builds the solid. 
+    The data object is the wing or a callable returning it.
+    """
+
+    name = "STEP"
+
+    sig_state_changed = pyqtSignal()                            # the build state changed - e.g. now exportable
+
+    VIEW_PANEL_WIDTH = 300
+    HELP_WIDTH       = 235                                      # width of the help text in a panel
+
+    CAD_HINT         = "Rough curvature view in CAD? Use 'High quality'."
+    CAD_HINT_TOOLTIP = ("Curvature or zebra analysis in your CAD program: if the colors look stepped or rough,\n"
+                        "switch the analysis to 'High quality' or a finer display mesh -\n"
+                        "e.g. Fusion: 'High Quality' in the curvature map, Rhino: 'Adjust mesh...' in the zebra analysis.\n\n"
+                        "This only changes how the CAD program displays the surface -\n"
+                        "the exported surface is always the same, exact and smooth.\n"
+                        "A suspected artefact can be checked with a planar section.")
+
+
+    def __init__(self, *args, **kwargs):
+
+        # attributes needed in create_diagram_items and create_view_panel of super
+
+        self._item_planform    : Item_Planform_Check | None = None
+        self._item_solid       : Item_Wing_Solid_3d | None  = None     # None if no OpenGL
+        self._panel_pre_check  : Edit_Panel | None = None
+        self._panel_generate   : Edit_Panel | None = None
+        self._panel_quality    : Edit_Panel | None = None
+        self._panel_export     : Edit_Panel | None = None
+
+        self._is_running       = False                              # the solid is being built
+        self._pre_check_queued = False                              # Pre-Check is waiting for its timer
+        self._step_filename    = ""
+        self._solid_shown      : Wing_Solid | None = None           # solid self shows - to detect a new one
+
+        super().__init__(*args, **kwargs)
+
+        self.graph_layout.setContentsMargins (5,5,5,5)   
+        self._solid_shown = self.solid
+
+
+    @property
+    def wing (self) -> Wing:
+        return self.dataObject()
+
+    @property
+    def exporter_step (self) -> Exporter_STEP:
+        """ the model step exporter"""
+        return self.wing.exporter_step
+
+    @property
+    def solid (self) -> Wing_Solid:
+        """ the Wing_Solid for the current parameters - a new one after a parameter of the solid changed """
+        return self.exporter_step.wing_solid
+
+    @property
+    def is_running (self) -> bool:
+        """ True while the solid is being built """
+        return self._is_running
+
+    @property
+    def is_exportable (self) -> bool:
+        """ True if the solid is built and can be exported """
+        return self.solid.is_built and not self.is_running
+
+
+    # ----- items and panels -------------------------------------------------
+
+
+    @override
+    def create_diagram_items (self):
+        """ create the planform and - if 3D is available - the solid item """
+
+        self._item_planform = Item_Planform_Check (self, lambda: self.wing, solid_fn=lambda: self.solid)
+        self._add_item (self._item_planform, 0, 0, rowStretch=1)
+
+        if Diagram_Item_3D.check_ready():
+            try:
+                self._item_solid = Item_Wing_Solid_3d (self, lambda: self.solid, show=False)
+                self._add_item (self._item_solid, 1, 0, rowStretch=1)
+            except RuntimeError as error:
+                logger.warning (f"Solid preview unavailable: {error}")
+
+
+    @override
+    def create_view_panel (self):
+        """ creates the view panel with the panels of the build - export at bottom """
+
+        l = QVBoxLayout()
+        l.setContentsMargins (0, 0, 0, 0) 
+
+        panels = [self.panel_pre_check, self.panel_generate, self.panel_quality]
+        for panel in panels:
+            l.addWidget (panel, stretch=0)
+
+        l.addStretch (1)
+        l.addWidget (self.panel_export, stretch=0)
+
+        self._viewPanel = Container_Panel (layout=l, width=self.VIEW_PANEL_WIDTH)
+
+        # no app model - self handles the changes of its widgets 
+
+        for panel in panels + [self.panel_export]:
+            for w in panel.widgets:
+                w.sig_changed.connect (self._on_widget_changed)
+
+
+    @property
+    def panel_pre_check (self) -> Edit_Panel:
+        """ panel with the result of the Pre-Check - switches the planform item """
+
+        if self._panel_pre_check is None:
+
+            l = QGridLayout()
+            l.addWidget (self._create_result_widget (text     = self._pre_check_text,
+                                                     show     = lambda: self.solid.is_pre_checked,
+                                                     messages = lambda: self.solid.pre_check_messages), 0, 0)
+
+            self._panel_pre_check = Edit_Panel (title="Pre-Check", layout=l, auto_height=True,
+                                                switchable=True, 
+                                                switched_on=lambda: self._item_planform.show,
+                                                on_switched=self._item_planform.set_show)
+        return self._panel_pre_check
+
+
+    @property
+    def panel_generate (self) -> Edit_Panel:
+        """ 
+        panel with the settings of the solid, the Generate button and the result. 
+        Switches the 3D solid item 
+        """
+
+        if self._panel_generate is None:
+
+            l = QGridLayout()
+            r = 0
+            FieldF (l,r,0, lab="TE thickness", width=70, unit="mm", step=0.1, dec=1, lim=Exporter_STEP.TE_GAP_RANGE,
+                    obj=lambda: self.exporter_step, prop=Exporter_STEP.te_gap,
+                    toolTip="Absolute thickness of the trailing edge - constant up to the tip.\n"
+                            "Typical for molds: 0.5 mm")
+            r += 1
+            FieldF (l,r,0, lab="TE blend", width=70, step=1, dec=0, unit="%",lim=(10,100),
+                    obj=lambda: self.exporter_step, prop=Exporter_STEP.x_blend, 
+                    toolTip="Chordwise range (x/c) running from TE over which the TE gap is blended into the airfoil.")
+            r += 1
+            CheckBox (l,r,0, colSpan=2, text="No dihedral at root section",
+                      obj=lambda: self.exporter_step, prop=Exporter_STEP.flat,
+                      hide=lambda: not self.wing.is_dihedral,
+                      toolTip="Rotate the half wing back by its dihedral into the x-y plane (mold making).")
+            r += 1
+            CheckBox (l,r,0, colSpan=2, text="Smooth strak along span",
+                      obj=lambda: self.exporter_step, prop=Exporter_STEP.smooth_strak, 
+                      toolTip="Round the kinks of PC2's linear strak at the wing sections.\n"
+                              "The section airfoils stay exact - the airfoils in between deviate\n"
+                              "slightly from PC2's strak (see Quality).")
+            l.setColumnMinimumWidth (0, 80)
+            l.setColumnStretch (2, 1)
+
+            r += 1
+            SpaceR (l, r, height=10, stretch=0)
+            r += 1
+            Button (l,r,0, text="Generate", width=100, set=self.run_generate, 
+                    button_style=button_style.PRIMARY,
+                    disable=lambda: not self.solid.is_pre_check_ok or self.solid.is_built or self.is_running,
+                    toolTip="Build the solid - span stations, span fit and B-rep - and assess its quality")
+            r += 1
+
+            l.addWidget (self._create_result_widget (text     = self._generate_text,
+                                                     show     = lambda: bool (self._generate_text()),
+                                                     messages = lambda: self.solid.build_messages), r, 0, 1, -1)
+
+            # r += 1
+            # Label  (l,r,1, colSpan=3, get=self.CAD_HINT, style=style.COMMENT, toolTip=self.CAD_HINT_TOOLTIP,
+            #         wordWrap=True, height=(None, None))
+
+            item = self._item_solid
+            if item is not None:
+                self._panel_generate = Edit_Panel (title="Solid Wing", layout=l, auto_height=True,
+                                                   switchable=True, switched_on=lambda: item.show,
+                                                   on_switched=item.set_show)
+            else:
+                self._panel_generate = Edit_Panel (title="Solid Wing", layout=l, auto_height=True)
+        return self._panel_generate
+
+
+    @property
+    def panel_quality (self) -> Edit_Panel:
+        """ panel with the quality of the built solid - shown when the solid is built """
+
+        if self._panel_quality is None:
+
+            l = QGridLayout()
+            r = 0
+            Label (l,r,0, get=self._quality_le_text, style=style.COMMENT)
+            r += 1
+            Label (l,r,0, get=self._quality_dev_text, style=style.COMMENT, hide=lambda: not self.solid.is_built)
+
+            self._panel_quality = Edit_Panel (title="Quality", layout=l, auto_height=True, switchable=True,
+                                              switched_on=False) #hide=lambda: not self.solid.is_built)
+        return self._panel_quality
+
+
+    @property
+    def panel_export (self) -> Edit_Panel:
+        """ panel with the export settings and the build status """
+
+        if self._panel_export is None:
+
+            self._step_filename = self.exporter_step.step_filename
+
+            l = QGridLayout()
+            r = 0
+            Field  (l,r,0, lab="File Name", width=180, colSpan=2,
+                    get=lambda: self._step_filename, set=self.set_step_filename,
+                    toolTip="Enter a file name; .step is added automatically if omitted.")
+            r += 1
+            Field  (l,r,0, lab="Directory", width=180, colSpan=2, get=lambda: self.exporter_step.export_dir)
+            ToolButton (l,r,3, icon=Icon.OPEN, set=self._select_directory)
+            r += 1
+            CheckBox (l,r,1, colSpan=3, text="Full wing",
+                      obj=lambda: self.exporter_step, prop=Exporter_STEP.full_wing,
+                      toolTip="Export both wing halves as two solids.")
+            r += 1
+            CheckBox (l,r,1, colSpan=3, text="Include fuselage gap",
+                      obj=lambda: self.exporter_step, prop=Exporter_STEP.fuselage,
+                      disable=lambda: not self.exporter_step.full_wing or self.wing.fuselage_width <= 0,
+                      toolTip="Move the wing halves apart by the fuselage width.")
+
+            l.setColumnMinimumWidth (0, 70)
+            l.setColumnStretch (2, 1)
+
+            self._panel_export = Edit_Panel (title="Export", layout=l, auto_height=True, 
+                                             switched_on=False, 
+                                             switchable=True)
+        return self._panel_export 
+
+
+    def _create_result_widget (self, text, show, messages) -> QWidget:
+        """ 
+        widget with the result of a stage (Pre-Check or Generate) - used in its panel
+
+            - a row with the icon of the worst message and 'text' - hints as tooltip
+            - if there are errors or warnings, what to do. What it is and where is shown in the diagram
+
+        Args:
+            text:     callable returning the text of the result row
+            show:     callable - True if there is a result to show
+            messages: callable returning the messages of the stage
+        """
+
+        hide      = lambda: not show()
+        hide_help = lambda: self.is_running or not self._help_text (messages())
+
+        l = QGridLayout()
+        l.setContentsMargins (0, 0, 0, 0)
+        Label (l,0,0, icon=lambda: self._result_icon (messages()), width=20, hide=hide)
+        Label (l,0,1, get=text, hide=hide, toolTip=lambda: self._hint_text (messages()))
+        Label (l,1,1, get=lambda: self._help_text (messages()), hide=hide_help, style=style.COMMENT,
+               wordWrap=True, width=self.HELP_WIDTH, height=(None, None))
+        l.setColumnStretch (1, 1)
+
+        widget = QWidget()
+        widget.setLayout (l)
+        return widget
+
+
+    # ----- result texts ----------------------------------------------------
+
+
+    def _result_icon (self, messages : list[Solid_Message]) -> str | None:
+        """ icon of the worst message - infos are only hints """
+        if self.is_running:
+            return None
+        return {Status.ERROR   : Icon.ERROR,
+                Status.WARNING : Icon.WARNING}.get (Solid_Message.worst_status (messages), Icon.SUCCESS)
+
+
+    @staticmethod
+    def _help_text (messages : list[Solid_Message]) -> str:
+        """ what to do - of the errors or, if there are none, of the warnings. Equal problems only once """
+        worst = Solid_Message.worst_status (messages)
+        if worst not in (Status.ERROR, Status.WARNING):
+            return ""
+        return "\n\n".join (dict.fromkeys (m.help for m in messages if m.status == worst))
+
+
+    @staticmethod
+    def _hint_text (messages : list[Solid_Message]) -> str | None:
+        """ help of the infos """
+        return "\n".join (dict.fromkeys (m.help for m in messages if m.status == Status.INFO)) or None
+
+
+    def _pre_check_text (self) -> str:
+        """ result of the Pre-Check """
+        n_warnings = sum (m.status == Status.WARNING for m in self.solid.pre_check_messages)
+        if not self.solid.is_pre_check_ok:
+            return "Solid can't be generated"
+        if n_warnings:
+            return f"Passed with {n_warnings} {'warning' if n_warnings == 1 else 'warnings'}"
+        return "All checks passed"
+
+
+    def _generate_text (self) -> str:
+        """ result of Generate - structure of the B-rep as it goes to CAD. Empty if not generated yet """
+        if self.is_running:
+            return "Generating ..."
+        if not self.solid.is_built:
+            return "Generation failed" if self.solid.build_messages else ""
+        panels  = self.solid.panels
+        n_knots = sum (panel.fit.n_knots for panel in panels)
+        n_faces = sum (len (panel.brep.faces) for panel in panels)  # upper, lower, TE, root and tip cap per panel
+        panel_s = "panel" if len (panels) == 1 else "panels"
+        return f"{len (panels)} {panel_s}, {n_faces} faces, {n_knots} span knots"
+
+
+    def _quality_le_text (self) -> str:
+        """ LE continuity of the fitted surfaces """
+        if not self.solid.is_built:
+            return "Not generated yet"
+        return f"LE kink {self.solid.le_g1_max:.2f}°, curvature jump {self.solid.le_g2_max:.1%}"
+
+
+    def _quality_dev_text (self) -> str:
+        """ deviation of the solid from PC2's strak """
+        if not self.solid.is_built:
+            return ""
+        text = f"Strak deviation: fit {self.solid.fit_max_dev:.3f} mm"
+        if self.solid.smooth_dev_max > 0.0:
+            text += f", smooth {self.solid.smooth_dev_max:.2f} mm"
+        return text
+
+
+    # ----- build ------------------------------------------------------------
+
+
+    def run_pre_check (self):
+        """ run the Pre-Check of the solid - silently as it is fast """
+
+        self._pre_check_queued = False
+        self.solid.pre_check ()
+        self.refresh_all ()
+
+        if self.solid.is_pre_check_ok:
+            self.panel_generate.set_switched_on (True)
+        else:
+            self.panel_pre_check.set_switched_on (True)         # could be off after a former Generate
+
+
+    def run_generate (self):
+        """ build the solid - takes some seconds - so show that it is running """
+
+        self._is_running = True
+        QApplication.setOverrideCursor (Qt.CursorShape.WaitCursor)
+        try:
+            self._refresh_panels ()
+            QApplication.processEvents (QEventLoop.ProcessEventsFlag.ExcludeUserInputEvents)
+            self.solid.build ()
+        finally:
+            self._is_running = False
+            QApplication.restoreOverrideCursor ()
+
+        self.refresh_all ()
+
+        # the planform with the check results is not needed anymore - but to locate an error
+
+        self.panel_pre_check.set_switched_on (not self.solid.is_built)
+
+
+    def _queue_pre_check (self, delay : int):
+        """ run the Pre-Check after 'delay' ms - so the UI is shown first """
+        if not self._pre_check_queued:
+            self._pre_check_queued = True
+            QTimer.singleShot (delay, self.run_pre_check)
+
+
+    # ----- refresh ----------------------------------------------------------
+
+
+    def _refresh_panels (self):
+        """ refresh the view panel - signal the new state """
+        if self._viewPanel is not None:
+            self._viewPanel.refresh ()
+        self.sig_state_changed.emit ()
+
+
+    def refresh_all (self):
+        """ refresh panels and diagram items """
+        self.refresh (also_viewRange=False)
+        self.sig_state_changed.emit ()
+
+
+    @override
+    def showEvent (self, ev):
+        """ shown the first time or again - Pre-Check if not done (a former solid with the same parameters is still valid) """
+        super().showEvent (ev)
+        if not self.solid.is_pre_checked and not self.is_running:
+            self._queue_pre_check (100)
+
+
+    def _on_widget_changed (self, *_):
+        """ slot a widget changed - a new solid if a parameter of the solid changed - run the Pre-Check """
+
+        if self.solid is not self._solid_shown:
+            self._solid_shown = self.solid
+            self.run_pre_check ()                       # at once - no refresh with an unchecked solid
+        else:
+            self._refresh_panels ()
+
+
+    # ----- export -----------------------------------------------------------
+
+
+    @property
+    def step_filename (self) -> str:
+        """ file name of the STEP file as entered """
+        return self._step_filename
+
+
+    def set_step_filename (self, filename : str):
+        """ set the file name of the STEP file """
+        self._step_filename = filename
+
+
+    def _select_directory (self):
+        """ select directory for export"""
+
+        directory = QFileDialog.getExistingDirectory(self, caption="Select Export Directory", directory=self.wing.workingDir)
+
+        if directory: 
+            self.exporter_step.set_export_dir (directory)                    
+            self._refresh_panels ()

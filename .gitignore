@@ -8,6 +8,8 @@ releases
 T*.txt
 tmp*.inp
 tests/test_*/*
+!tests/test_solid/*
+tests/test_solid/**/*.step
 *.xlsx
 *_tmp
 *_temp

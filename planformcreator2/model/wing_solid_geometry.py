@@ -146,6 +146,47 @@ class Plane (NamedTuple):
 
 
 #-------------------------------------------------------------------------------
+# Smooth blend weights
+#-------------------------------------------------------------------------------
+
+
+class Kink_Rounding (NamedTuple):
+    """
+    Rounds the kink of blend weights w(s) at x (PC2's strak at a section):
+        w_s(s) = w(s) + c · φ(|s - x|),   φ(u) = u · (1 - u/R)³  for u < R, else 0
+    with c = ½ (d_in - d_out) of the slopes of w just inboard / outboard. φ has slope 1 at x, so both
+    sides get the mean slope - no kink. R may differ inboard and outboard. w_s(x) = w(x) and Σc = 0 (sums
+    of weights stay 1); at |s-x| = R the correction and its 1st and 2nd derivative vanish (C2 hand-off to w).
+    """
+
+    x          : float                              # span position of the kink [mm]
+    c          : np.ndarray                         # (n_masters) correction coefficients
+    radius_in  : float                              # width of the rounding inboard [mm]
+    radius_out : float                              # ... and outboard
+
+
+    @classmethod
+    def of_kink (cls, x: float, d_in: np.ndarray, d_out: np.ndarray,
+                 radius_in: float, radius_out: float) -> Kink_Rounding:
+        """Rounding of a kink at x with weight slopes d_in (inboard) and d_out (outboard)."""
+        c = 0.5 * (np.asarray (d_in, dtype=float) - np.asarray (d_out, dtype=float))
+        return cls (float (x), c, float (radius_in), float (radius_out))
+
+
+    def contains (self, s: float) -> bool:
+        """True if s is within the rounding."""
+        return self.x - self.radius_in < s < self.x + self.radius_out
+
+
+    def correction (self, s: float) -> np.ndarray:
+        """Correction of the weights at s - zero outside the rounding."""
+        radius = self.radius_in if s < self.x else self.radius_out
+        t      = abs (s - self.x) / radius
+        return self.c * (radius * t * (1.0 - t)**3) if t < 1.0 else np.zeros_like (self.c)
+
+
+
+#-------------------------------------------------------------------------------
 # Airfoil and placement
 #-------------------------------------------------------------------------------
 
@@ -314,6 +355,16 @@ class Airfoil_Solid:
         return cls ((1.0 - t) * a._upper_cp + t * b._upper_cp,
                     (1.0 - t) * a._lower_cp + t * b._lower_cp,
                     f"{a.name}_{b.name}_{t:.3f}")
+
+
+    @classmethod
+    def weighted (cls, airfoils: list[Airfoil_Solid], weights: np.ndarray, name: str) -> Airfoil_Solid:
+        """Weighted sum of the control points - weights sum to 1. Degrees must be equal."""
+        if len ({a.degrees for a in airfoils}) > 1:
+            raise ValueError (f"Cannot blend airfoils of different degrees: {[a.name for a in airfoils]}")
+        upper = sum (w * a._upper_cp for w, a in zip (weights, airfoils))
+        lower = sum (w * a._lower_cp for w, a in zip (weights, airfoils))
+        return cls (np.asarray (upper), np.asarray (lower), name)
 
 
     def te_gap_weights (self, x_blend: float) -> tuple[np.ndarray, np.ndarray]:
@@ -621,7 +672,9 @@ def shell_mesh (upper: np.ndarray, lower: np.ndarray) -> tuple[np.ndarray, np.nd
         upper: (n_u, n_v, 3) points of the upper skin - LE -> TE, root -> tip
         lower: (n_u, n_v, 3) points of the lower skin - its LE row is the one of the upper skin
     Returns:
-        vertices (n, 3) and triangles (m, 3) - skins, TE face and both caps, oriented outwards
+        vertices (n, 3) and triangles (m, 3) - skins, TE face and both caps, oriented outwards.
+        Triangle order (the 3D preview relies on it): upper skin 2 (n_u-1)(n_v-1), lower skin
+        2 (n_u-1)(n_v-1), TE face 2 (n_v-1), root cap 2 n_u - 3, tip cap 2 n_u - 3
     """
     n_u, n_v = upper.shape[:2]
     idx_up   = np.arange (n_u * n_v).reshape (n_u, n_v)

@@ -26,7 +26,7 @@ import numpy as np
 from .planform_mesh                 import Mesh_Strategy, stations_align_to_sections, stations_apply_width_min
 
 if TYPE_CHECKING:
-    from .VLM_wing                  import VLM_Wing, VLM_OpPoint, VLM_Var
+    from .VLM_wing                  import VLM_Wing
     from .planform                  import WingSection
     from .wing                      import Wing
 
@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 N_STATIONS_SPAN  = 40                           # default spanwise panels before alignment to sections
 N_POINTS_SIDE    = 31                           # default points per airfoil side incl. LE and TE
 WY_DISTRIBUTION  = "-sine"                      # denser at the tip - like smooth paneling
+N_TIP_REFINE     = 6                            # the last stripe is subdivided into - rounded tip
 WIDTH_MIN        = 0.002                        # min normalized stripe width
 EPSILON          = 1e-6                         # span position tolerance [mm]
 XN_BETA_LE       = 0.016                        # cosine angle range [π] of the chordwise grid - LE bunching
@@ -246,8 +247,22 @@ class Wing_3d:
         yn    = np.array ([wy_fn (v) for v in np.linspace (0.0, 1.0, n + 1)])
         yn    = stations_apply_width_min (yn, WIDTH_MIN)
         yn    = stations_align_to_sections (yn, section_yn)
+        yn    = self._refine_tip (yn, N_TIP_REFINE)
 
         return np.round (yn * self._wing.planform.span, 6)
+
+
+    @staticmethod
+    def _refine_tip (yn: np.ndarray, n_refine: int) -> np.ndarray:
+        """
+        Subdivide the last stripe into n_refine stripes - quadratically denser towards the tip.
+        A rounded tip has chord ~ sqrt(distance to tip), so this gives nearly equal chord steps.
+        """
+        if n_refine < 2 or len (yn) < 2:
+            return yn
+        width = yn[-1] - yn[-2]
+        k     = np.arange (n_refine - 1, 0, -1) / n_refine                 # inner stations of the last stripe
+        return np.concatenate ((yn[:-1], yn[-1] - width * k**2, yn[-1:]))
 
 
     def _xn_grid_for_station (self, i: int) -> np.ndarray:

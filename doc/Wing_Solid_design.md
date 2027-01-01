@@ -1,6 +1,6 @@
 # Wing_Solid – Design
 
-Status: **model and STEP export implemented and beta tested** – next: UI (§8.4)  
+Status: **model and STEP export implemented and beta tested** – UI (§8.4) with pre-check, build and export implemented, quality view open  
 Scope: smooth, closed 3D solid of a PC2 wing for mold making, exported as STEP – without external CAD dependencies.
 
 ---
@@ -19,6 +19,11 @@ PC2 knows the exact geometry between the sections, so it builds the surfaces its
 | OpenCascade (pythonocc/OCP) inside PC2 | rejected – heavy binary dependency, PyInstaller bloat |
 | **Native: PC2 builds B-spline surfaces and writes STEP** | **chosen** – numpy only, full control of the geometry |
 
+Positioning: dedicated tools like WingMaker (OCP based, reads `.pc2` files, focus on inner parts –
+joiner, servo tray, molds) go further. The STEP export stays in PC2 because PC2 is closest to the airfoils and
+the planform: the user sees the effect of a change at once and iterates fast. Such tools can import PC2's STEP
+as an option.
+
 ---
 
 ## 2. Requirements
@@ -27,7 +32,7 @@ PC2 knows the exact geometry between the sections, so it builds the surfaces its
 - **R2** Closed, valid solid (manifold B-rep), readable by common CAD.
 - **R3** Finite trailing edge thickness, absolute in mm (typical for molds: **0.5 mm**).
 - **R4** Full PC2 planform with a flat tip cap; the TE gap is constant up to the tip (§6.2).
-- **R5** Root and tip airfoils exact; interior sections within a reported tolerance (§5.3); only the TE gap changes them.
+- **R5** Root, tip and section airfoils exact; between the sections PC2's strak, its kinks at the sections rounded (§5.5); deviations reported (§5.3, §5.5); only the TE gap changes the sections.
 - **R6** No new runtime dependency (numpy only).
 - **R7** Quality is measured and reported (fit deviation, TE gap, volume, ...).
 - **R8** Fast 3D preview of the solid before exporting.
@@ -38,16 +43,14 @@ PC2 knows the exact geometry between the sections, so it builds the surfaces its
 
 | ID | Precondition | Status if violated |
 |---|---|---|
+| P0 | All airfoil files of the `.pc2` file were found – PC2 silently replaces a missing file by an example airfoil (root, tip) or a strak airfoil (`WingSection.airfoil_file_missing`) | ERROR |
 | P1 | All section airfoils (excluding panel helper sections) are **Bézier** based – a `.dat` airfoil counts if a `.bez` airfoil with the same name is in its directory | ERROR |
 | P2 | **No dihedral kink** (constant dihedral is fine, §7.1) | ERROR |
-| P4 | Same number of control points per side for all sections (degree elevation handles mixed counts) | WARNING |
 | P5 | Section airfoils are G2 at the LE: `|κ_le_upper − κ_le_lower| ≤ LE_CURV_TOL` (2.0) | ERROR |
 
-(P3 was dropped with the constant TE gap, §6.2.) Each message names the precondition, the affected
-section(s) or span range, the measured value and the limit, and what the user can do, e.g.:
-
-> **P5** Section 3 (y = 420 mm), airfoil `JX-GT-12`: LE curvature upper 112.4 / lower 108.9 differ
-> by 3.5 (limit 2.0). → Match the airfoil to G2 at the LE in AirfoilEditor.
+(P3 was dropped with the constant TE gap, §6.2. P4 – same number of control points – was dropped as well: different
+counts are normal and degree elevation is exact.) All airfoils are checked, so the user sees all problems at once.
+How a violation is shown: §8.1.2.
 
 ---
 
@@ -133,7 +136,37 @@ Typical result: a thickened root (T5, slope change ≈ 0.074) is rounded with �
 
 - Both skins share the LE control-point column `P0` exactly.
 - **G1:** `P1_upper`, `P0`, `P1_lower` are collinear (vertical LE tangent) – exact for constant twist, measured otherwise (`LE_G1`, WARNING above `LE_G1_ANGLE_WARN` = 0.1°).
-- **G2:** required at the **sections** only (P5). Between them `κ_le ∝ x₂ / y₁²` isn't linear in the blend → measured, not enforced (`LE_G2` INFO, WARNING above `LE_CURV_REL_WARN` = 10 % relative). Typical 2–6 %, thickened root up to 16 %. Enforcing via `Bezier.cp_y1_from_curvature` stays an option if testers see it.
+- **G2:** required at the **sections** only (P5). Between them `κ_le ∝ x₂ / y₁²` isn't linear in the blend → measured, not enforced (`le_g2_max`, `LE_G2` WARNING above `LE_CURV_REL_WARN` = 10 % relative). Typical 2–6 %, thickened root up to 16 %. Enforcing via `Bezier.cp_y1_from_curvature` stays an option if testers see it.
+
+### 5.5 Smooth strak (default, option `smooth_strak`)
+
+PC2's strak is linear in the relative chord between two sections → the airfoil change has a **kink at every
+inner section** (`STRAK_KINK`, VJX 0.63°, T5 2.2°). The span fit rounds it only within `SPAN_FIT_TOL` and
+needs extra knots for it. The smooth strak rounds it in the blend itself (idea: WingMaker "rounded"):
+
+- Blend weights `wₖ(s)` of the masters: airfoil = Σ wₖ·cpₖ (all masters share the degree). PC2's weights are
+  piecewise "tents" – their slope jumps at a section. At each inner section `xᵢ` a closed-form correction
+  (`Kink_Rounding`) is added:
+  `w_s(s) = w(s) + ½·(d_in − d_out)·φ(|s − xᵢ|)`, `φ(u) = u·(1 − u/R)³` for u < R, else 0
+  with `d_in`, `d_out` the slopes of PC2's weights just inboard / outboard. φ has slope 1 at the section, so
+  both sides get the mean slope – no kink. `w_s(xᵢ) = w(xᵢ)` (section airfoil exact), Σ correction = 0
+  (Σ wₖ stays 1), at `|s − xᵢ| = R` correction, slope and curvature vanish (C2 hand-off to PC2's strak).
+- `R` per side: `SMOOTH_R` 100 mm, at most `SMOOTH_R_FRAC` ½ of the adjacent section interval – neighbouring
+  roundings don't overlap, root and tip stay exact. Outside the roundings, and for wings without inner
+  sections, it is exactly PC2's strak.
+- Without a kink the next airfoil starts to blend in just before the section → weights slightly outside
+  0…1 (T5: −0.07…1.07) – inherent to an exact section airfoil, grows with R.
+- The max. deviation from PC2's strak is the key figure `smooth_dev_max`; `STRAK_KINK` then measures the
+  rounded kink.
+
+| Wing | kink | fit deviation | deviation from PC2's strak | R in / out |
+|---|---|---|---|---|
+| T5 thick root | 2.2° → 0.14° | 0.087 → 0.010 mm | 0.21 mm | 75 / 100 mm |
+| VJX.glide2 | 0.63° → 0.05° | 0.025 → 0.010 mm (no `FIT_TOL`) | 0.06 mm | 50 / 100 mm |
+Rejected: natural cubic spline weights through the sections – they overshoot with close sections (VJX
+cn 1.0 / 0.995 / 0.55 → weights −16…17, the skins cross); smoothing over the whole span – it also changes the
+planform-driven part of the weights (wings without inner sections changed, slower); a smoothing spline of the
+weights on a grid (∫ R⁶·(w‴)² + (w − w_strak)², KKT) – same result, but grid, windows and a linear solve.
 
 ---
 
@@ -145,7 +178,6 @@ Typical result: a thickened root (T5, slope change ≈ 0.074) is rounded with �
 |---|---|---|
 | `te_gap` | 0.5 mm | absolute TE thickness, replaces the airfoils' own gaps – the minimum buildable thickness; constant up to the tip |
 | `x_blend` | 0.8 | chordwise blend range of the gap ramp (like AE `Geometry.TE_GAP_XBLEND`) |
-| `TE_GAP_MAX_RATIO` | 0.25 | `t_min = te_gap / TE_GAP_MAX_RATIO` (2 mm) – thinner airfoils are noticeably opened by the gap |
 | `TIP_SHEAR_FROM` | 0.1 | `te_gap / t_abs` where the ramp starts to blend into a linear shear |
 | `TIP_SHEAR_TO` | 1.0 | `te_gap / t_abs` from where the gap is a pure linear shear |
 
@@ -169,14 +201,17 @@ r(s)      = te_gap / t_abs(s)
 shear(s)  = smoothstep5 ((r − TIP_SHEAR_FROM) / (TIP_SHEAR_TO − TIP_SHEAR_FROM))    clipped 0 … 1
 w_i(s)    = (1 − shear) · w_ramp_i + shear · x_i(s)
 
-s_thin    = outermost s with t_abs ≥ t_min           (TIP_THIN INFO)
 s_zone    = outermost s with shear = 0               (tip zone: extra stations, H_MIN_TIP)
 s_shear   = outermost s with shear < 1               (pure shear outboard)
 ```
 
 - Inboard the ramp over `x_blend` is kept (mold standard); `t_abs` is smooth in span → no extra knots.
-- VJX.glide2: `s_zone` 1429.6, `s_thin` 1474.8, `s_shear` 1479.9 mm (half span 1480).
-- Checks: `TIP_THIN` INFO (`s_thin`, gap, `s_shear`, PC2 tip thickness); `SIDES_CROSS` ERROR if upper and lower cross.
+- VJX.glide2: `s_zone` 1429.6, `s_shear` 1479.9 mm (half span 1480).
+- Check: `SIDES_CROSS` ERROR if upper and lower cross.
+- **Recommended tip chord** (`TIP_CHORD` INFO, OK if fulfilled): the tip airfoil should be at least as thick
+  as the gap (`r ≤ TIP_SHEAR_TO`) → `chord_rec = ⌈chord_tip · te_gap / (TIP_SHEAR_TO · t_abs_tip)⌉`. 0.5 mm gap and a
+  6–7 % tip airfoil → ~8 mm (tester's choice; a 1–2 mm tip can't be milled anyway). Only a hint – the tip chord
+  stays a planform choice, a small tip builds as well.
 
 ### 6.3 Applying the gap
 
@@ -207,7 +242,8 @@ root control points, `u_start = eval_u_on_x(1 − x_blend)`):
 - **Option `flat` (default):** the half wing is rotated back into the x-y plane – the usual base for a mold.
 - **With dihedral (`flat = False`):** the root is the bisector plane to the mirrored half (`y = 0`); the root
   station is stretched normal to the chord by `1 / cos (dihedral)` (`Station_Placement.stretch`). Both halves
-  meet flush.
+  meet flush. Risk (WingMaker): a thick root with dihedral can fold across the mirror plane if the first stations
+  are too close to the root (s < ≈ 2·h·tan(dihedral)) – a check `ROOT_FOLD` is planned.
 - **Prepared for dihedral kinks:** the span is split into **panels**; steps 3–5 work per panel (own stations,
   fit with end constraints, skins). Today exactly one panel – code rule: always loop over `panels`. At a kink
   both panels end in the bisector plane. Topology (one solid with shared kink edges, or one solid per panel)
@@ -231,60 +267,68 @@ Wing ──► Exporter_STEP (parms) ──► Wing_Solid (geometry) ──► S
 
 | Module | Contents |
 |---|---|
-| [wing_solid.py](../planformcreator2/model/wing_solid.py) | model: constants, `Solid_Message`, `Step_Result`, `STEP_NAMES`, typed step results (`Solid_Sections`, `Tip_Zone`, `Panel_Stations`, `Panel_Fit`), `Solid_Panel`, `Wing_Solid` |
+| [wing_solid.py](../planformcreator2/model/wing_solid.py) | model: constants, `Solid_Message`, typed results (`Solid_Sections`, `Tip_Zone`, `Panel_Stations`, `Panel_Fit`), `Solid_Panel`, `Wing_Solid` |
 | [wing_solid_geometry.py](../planformcreator2/model/wing_solid_geometry.py) | wing independent geometry: `bspline_basis`, `clamped_knots`, `BSpline_Curve`, `BSpline_Surface`, `Plane`, `Airfoil_Solid`, `Station_Placement`, `Edge`, `Face`, `Brep`, `shell_mesh`, `mesh_volume` |
 
 Format-neutral; **not** cached on `Wing` – the exporter builds and caches it (like `Exporter_STL` its `Wing_3d`).
 
-#### 8.1.1 Build steps
+#### 8.1.1 Pre-check and build
 
-| # | Step | Method | Does | Assessment |
-|---|---|---|---|---|
-| 1 | Check preconditions | `check_preconditions()` | P1–P5 (§3) | per precondition |
-| 2 | Prepare section airfoils | `prepare_sections()` | degree elevation, gap weights, strak kinks, tip zone | degrees, kink angles, `s_thin` / `s_zone` / `s_shear`, tip thickness |
-| 3 | Build span stations | `build_stations()` | blend, TE gap, 3D transform | side crossing |
-| 4 | Fit span surfaces | `fit_span()` | least squares, adaptive knots, fold check | max. deviation and position, knots |
-| 5 | Build solid | `build_solid()` | skins, TE face, caps, B-rep | Euler, shared edges, planar caps |
-| 6 | Assess quality | `assess_quality()` | final checks | LE G1, LE G2, volume |
+Two stages, each a method returning `True` if it ended without an `ERROR`:
 
-- `build(on_step=None)` runs the steps and calls `on_step(step_result)` after each (UI update). An `ERROR`
-  or the hook returning `False` stops the build; the following steps become `SKIPPED` (still reported).
-- Each step can run alone (tests): it raises `RuntimeError` if its predecessor isn't done and resets the
-  following steps. A step body runs in `with self._run_step(name) as step:` and reports via
-  `step.add_message()` / `step.add_values()`; the context manager does the bookkeeping.
-- An exception inside a step becomes an `EXCEPTION` ERROR – with AE `DEV_MODE` it is re-raised.
-- Typed results are set as a whole by their step; accessing one before its step raises `RuntimeError`.
-- Access: `steps`, `messages`, `is_ok`, `is_built`, `panels[i]` (`stations`, `fit`, `brep`), `airfoil_at(s)`,
-  `breps(side, offset_y)`, `mesh(n_u, n_v)`, `volume`, `fit_max_dev`, `write_step(path, full_wing, fuselage_width)`.
-- Steps are cheap (≈ 0.2–2.5 s per wing) – a parameter change re-runs everything.
+| Stage | Methods | Does |
+|---|---|---|
+| `pre_check()` | `_check_preconditions` | P0–P5 (§3) |
+| | `_prepare_sections` | degree elevation, gap weights, smooth strak, strak kinks, tip zone |
+| `build()` | `_build_stations` | blend, TE gap, 3D transform, side crossing |
+| | `_fit_span` | least squares, adaptive knots, fold check |
+| | `_build_breps` | skins, TE face, caps, B-rep – Euler, shared edges, planar caps |
+| | `_assess_quality` | LE G1, LE G2, volume |
 
-#### 8.1.2 `Step_Result` and `Solid_Message`
+- **State:** `is_pre_checked` (has run), `is_pre_check_ok`, `is_built` (solid exists and can be exported).
+- **Messages:** `pre_check_messages`, `build_messages` – `messages` has both.
+- `build()` runs the pre-check if it wasn't done. The first `ERROR` stops a stage. `pre_check()` resets the build.
+- An exception becomes an `EXCEPTION` ERROR – with AE `DEV_MODE` it is re-raised.
+- Typed results are set as a whole; accessing one before its stage raises `RuntimeError`.
+- **Key figures:** `smooth_dev_max`, `kink_max`, `fit_max_dev`, `fit_max_at`, `le_g1_max`, `le_g2_max`, `volume`.
+- Access: `panels[i]` (`stations`, `fit`, `brep`), `airfoil_at(s)`, `breps(side, offset_y)`, `mesh(n_u, n_v)`,
+  `write_step(path, full_wing, fuselage_width)`.
+- Cheap (≈ 0.2–2.5 s per wing) – a parameter change re-runs everything.
+
+An earlier version had a generic step framework (`Step_Result`, six states, hook per step). It was removed: the UI
+only needs the two stages.
+
+#### 8.1.2 `Solid_Message`
 
 ```
-Step_Result      name, status (PENDING | RUNNING | OK | WARNING | ERROR | SKIPPED),
-                 messages, values (key figures, e.g. {"max_dev": 0.031, "knots": 14}), time [s]
-                 status = worst message status (INFO counts as OK)
-
-Solid_Message    status (OK | INFO | WARNING | ERROR), code (stable, for tests and UI icons), text,
-                 sections (affected section indices), span_range (s_from, s_to) [mm] | None
+Solid_Message    status (OK | INFO | WARNING | ERROR), code (stable, for tests and log),
+                 text (what is it – short), help (what can I do),
+                 sections (affected section indices) or span_range (s_from, s_to) [mm] | None
 ```
 
-`sections` and `span_range` make every message **locatable** in a planform diagram (§8.4).
+The two texts go to different places, so nothing is shown twice (§8.4):
+- **Diagram – what is it and where:** `text` at the section or span position.
+- **Panel – can I go on, if not what can I do:** `help` of the errors, else of the warnings. Equal problems have an
+  equal `help` and appear only once. `help` of an INFO is a tooltip.
 
-| Code | Step | Status | Located by |
+`OK` is positive feedback, e.g. "tip chord 8.0 mm" in green. Key figures (e.g. `smooth_dev_max`) are no messages.
+
+| Code | Stage | Status | Located by |
 |---|---|---|---|
-| `P1_NOT_BEZIER` | 1 | ERROR | sections |
-| `P2_DIHEDRAL_KINK` | 1 | ERROR | sections |
-| `P4_NCP_DIFFERENT` | 1 | WARNING | sections |
-| `P5_LE_CURVATURE` | 1 | ERROR | sections |
-| `STRAK_KINK` | 2 | INFO > 0.5°, WARNING > 2° | section, span position |
-| `TIP_THIN` | 2 | INFO | span range |
-| `SIDES_CROSS` | 3 | ERROR | span range |
-| `FIT_TOL` | 4 | WARNING – `SPAN_FIT_TOL` not reached | span range |
-| `TIP_FOLD` | 4 | WARNING – fold beyond the tip plane > `TIP_FOLD_TOL` | span range |
-| `TOPOLOGY` | 5 | ERROR | – |
-| `LE_G1` | 6 | WARNING > `LE_G1_ANGLE_WARN` | span range |
-| `LE_G2` | 6 | INFO, WARNING > `LE_CURV_REL_WARN` | span range |
+| `P0_AIRFOIL_MISSING` | pre-check | ERROR | sections |
+| `P1_NOT_BEZIER` | pre-check | ERROR | sections |
+| `P2_DIHEDRAL_KINK` | pre-check | ERROR | span position |
+| `P5_LE_CURVATURE` | pre-check | ERROR | sections |
+| `STRAK_KINK` | pre-check | INFO > 0.5°, WARNING > 2° | sections |
+| `TIP_CHORD` | pre-check | OK, INFO – recommended tip chord (tip thickness ≥ `te_gap`) | tip |
+| `SIDES_CROSS` | build | ERROR | span range |
+| `FIT_TOL` | build | WARNING – `SPAN_FIT_TOL` not reached | span range |
+| `TIP_FOLD` | build | WARNING – fold beyond the tip plane > `TIP_FOLD_TOL` | span range |
+| `TOPOLOGY` | build | ERROR | – |
+| `SPAN_C2` | build | planned (§8.4) – WARNING if the 2nd span derivative jumps at a knot or the evenness exceeds a limit | span position |
+| `ROOT_FOLD` | build | planned – WARNING if a skin crosses the mirror plane (`flat = False`, §7.1) | span range |
+| `LE_G1` | build | WARNING > `LE_G1_ANGLE_WARN` | span range |
+| `LE_G2` | build | WARNING > `LE_CURV_REL_WARN` | span range |
 | `EXCEPTION` | any | ERROR | – |
 
 #### 8.1.3 `Airfoil_Solid` – lightweight Bézier airfoil
@@ -321,25 +365,62 @@ Station_Placement.cpoints_3d (airfoil)    → (upper, lower) control points [mm]
 ### 8.3 `Exporter_STEP` – [wing_exports.py](../planformcreator2/model/wing_exports.py)
 
 - mirrors `Exporter_STL`; `wing.exporter_step` like `wing.exporter_stl`
-- parameters in the sub-dict `"step"`: `te_gap`, `x_blend`, `flat`, `full_wing`, `fuselage` (fit and tip constants stay internal); setters as `set_...` methods
-- `wing_solid` → cached `Wing_Solid`, recreated when `wing_3d`, `te_gap`, `x_blend` or `flat` changes
-- `build_solid(on_step)` → build for the dialog; `do_it()` → builds if needed, writes `<stem>_wing.step`, returns the `Wing_Solid`
+- parameters in the sub-dict `"step"`: `te_gap`, `x_blend`, `smooth_strak`, `flat`, `full_wing`, `fuselage` (fit and tip constants stay internal); setters as `set_...` methods
+- `wing_solid` → cached `Wing_Solid`, recreated when `wing_3d`, `te_gap`, `x_blend`, `smooth_strak` or `flat` changes
+- `build_solid()` → builds if needed; `do_it()` → builds if needed, writes `<stem>_wing.step`, returns the `Wing_Solid`
 
-### 8.4 UI (next)
+### 8.4 UI
 
-- **Export dialog** like the STL one: parameters, task list, messages, quality report.
-- **Task list:** one row per build step with status icon/color, name, short result (`values`) and time.
-  Colors from the AE `style` enum ([widgets.py](../../AirfoilEditor/airfoileditor/base/widgets.py)):
-  `GOOD` = OK, `WARNING`, `ERROR`, `COMMENT` = pending / skipped. Live update through `on_step`;
-  selecting a row shows its messages.
-- **3D preview** of `Wing_Solid.mesh()` (R8), to compare with `Wing_3d`.
-- Export button enabled only if `Wing_Solid.is_ok`.
-- Later:
-  - **Planform diagram** with markers from `sections` / `span_range` (non-Bézier sections, thin tip zone, fit deviation).
-  - **Zebra mode** in the preview from vertex normals – needs an analytic derivative in `BSpline_Surface`
-    (instead of the finite-difference `normal()`) and `mesh()` returning normals: one evaluation for shading and zebra.
-  - **Knot lines** on the skins – show where the fit refined (the PC2 strak is "difficult"). Each skin is one
-    surface, so there are no loft patches; real seams are the B-rep edges.
+Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Export*. Details only if something is wrong.
+
+**Structure**
+- `Diagram_Step` ([pc2_diagrams_3d.py](../planformcreator2/ui/pc2_diagrams_3d.py)) has all logic, panels and diagram items. Its data
+  object is the wing, so it could become a main tab of PC2 later.
+- `Dialog_Export_STEP` is a thin, resizable wrapper, opened by "STEP..." in the export panel of `Diagram_Wing`. Its *Export*
+  button writes the built solid (`Exporter_STEP.do_it`). A dialog, as only some users export STEP.
+- The panels belong to the diagram and not to a diagram item (no `section_panel`), as not every panel has an item.
+
+| Panel (switches) | Content | Runs |
+|---|---|---|
+| **Pre-Check** (planform) | result of `pre_check()`, ~0.3 s | when shown and after a parameter of the solid changed |
+| **Solid Wing** (3D solid) | `te_gap`, `x_blend`, `flat` (only with dihedral), `smooth_strak`, *Generate*, result of `build()`, ~2 s | button *Generate* |
+| **Quality** | key figures: LE continuity, deviation from PC2's strak | with *Generate* |
+| **Export** | file name, directory, `full_wing`, `fuselage` | – |
+
+**Behaviour**
+- **Result of a stage:** one row with the icon of the worst message and a short text ("All checks passed", "Passed with 1
+  warning", "Solid can't be generated", "1 panel, 5 faces, 15 span knots"). Below it what to do (`help`).
+- **No panel for messages and nothing twice:** what and where is shown in the planform, what to do in the panel (§8.1.2). The UI
+  doesn't know individual codes, so a new check needs no UI change.
+- **Parameter change:** `te_gap`, `x_blend`, `smooth_strak` or `flat` gives a new `Wing_Solid` – the 3D solid disappears, Export is
+  disabled and the Pre-Check runs at once, without showing progress. The tip chord hint depends on `te_gap`. `full_wing` and
+  `fuselage` only affect writing.
+- **Generate** runs synchronously with a wait cursor and a "Generating ..." row. Afterwards the planform is switched off – but not
+  after an error, as it shows the location.
+- **Export** is enabled once `is_built`; warnings are allowed.
+
+**Diagram items**
+- **Planform** – `Item_Planform_Check` with `Solid_Messages_Artist`: airfoil names on a background in the common `style` colors
+  with the message text ("JX-MT-90: not Bezier"), green if everything is fine ("happy UI"). Messages at a span position or
+  range are a line or band with a label below.
+- **3D solid** – `Item_Wing_Solid_3d` shows `Wing_Solid.mesh()` (R8), with a *Tip* view from behind. Without OpenGL
+  (`Diagram_Item_3D.check_ready()` False) the item is missing, export still works.
+
+**Planned**
+- **Quality item (2D)** – evaluates the **exact surface** (no display mesh), so it shows none of the viewer effects of §9.3, and it
+  needs no OpenGL. Idea from the "Quality" tab of WingMaker 0.4.
+  - **Curvature along the span** – both skins at fixed chord positions (e.g. x/c 5, 25, 50, 75 %), sections and knots as vertical
+    lines; second axis "bow over 100 mm" [mm] – a builder's unit. A diagnostic view only, the proof is `SPAN_C2`.
+  - **Section cut at s** – curvature comb and curvature like AE (reuse its artists), PC2's strak airfoil overlaid with its
+    deviation – "cut the wing and compare" built in.
+- **Smoothness check `SPAN_C2`** (in `_assess_quality`) – the cubic span fit with simple knots is C2 by construction; confirm it
+  numerically: jump of the 2nd spanwise derivative across every knot, over the full chord, relative to its size. Second
+  measure, WingMaker's "evenness": change of the spanwise slope over a window as the gap under a straight ruler – e.g.
+  ≤ 0.03 mm over 100 mm. Only the part from the airfoil change counts (not the planform), not across panel joints.
+- **3D solid** – line toggles (LE / TE, sections, hinge line); color modes *deviation* (fit deviation per station) and *knot
+  lines* (where the fit refined – no seams). Later *zebra*: needs vertex normals (analytic derivative in `BSpline_Surface`).
+- **CAD viewing hint** – `Diagram_Step.CAD_HINT`, not shown yet: a rough curvature view in CAD is a matter of the display mesh
+  ("High quality"), the exported surface is always the same (§9.3).
 
 ---
 
@@ -355,48 +436,55 @@ Unit tests in [test_wing_solid.py](../tests/test_wing_solid.py) (`pytest -m "not
 - span fit: error at the sections, C2 span curves; topology: Euler, shared edges, planar caps
 - volume (mesh) vs. OpenCascade; mesh closed and oriented outwards
 - `Step_File`: syntax and reference consistency
-- build steps: precondition messages (code, status, location), `ERROR` → `SKIPPED`, `on_step` once per step
+- pre-check and build: state, precondition messages (code, status, location), an `ERROR` stops the stage
 
 Validation outside the tests: OpenCascade (`cadquery-ocp`, not a dependency) – `BRepCheck_Analyzer` valid,
 `VolumeProperties` with eps 1e-7 (the default is off by up to 0.4 cm³ at thin tips).
 
 ### 9.2 Test wings
 
-In [tests/test_solid](../tests/test_solid) (T1–T6: half span 1000 mm, root chord 200 mm, no sweep).
+In [tests/test_solid](../tests/test_solid) (all but T7: half span 1000 mm, root chord 200 mm, no sweep).
 Volumes with `te_gap` 0.5 mm (OpenCascade).
 
 | Case | PC2 file | Purpose | Result |
 |---|---|---|---|
 | T1 | `simple_trapez.pc2` | linear chord, JX-MT-100 only | 3 knots, dev 0.0000 mm, 867.82 cm³ |
-| T2 | `simple_bezier.pc2` | exact planform curves, Bézier parameter `v` | 3 knots, 0.0000 mm, 1373.78 cm³ |
-| T3 | `simple_strak.pc2` | strak JX-MT-100 → 30, degree elevation (6/7 vs 6/6), P4 | 3 knots, 0.0001 mm, 1354.17 cm³ |
+| T3 | `simple_strak.pc2` | strak JX-MT-100 → 30, degree elevation (6/7 vs 6/6) | 3 knots, 0.0001 mm, 1354.17 cm³ |
 | T4 | `simple_twisted.pc2` | as T3, twist −5°: placement, planar caps, LE G1 | 0.0028 mm, LE kink 0.001°, 1354.17 cm³ |
-| T5 | `thick_root.pc2` | 10 % root → JX-MT-100 at 150 mm: strak kink, LE G2 | 9 knots, 0.087 mm (`FIT_TOL`), `STRAK_KINK` 2.2°, `LE_G2` 16 %, 1423.10 cm³ |
+| T5 | `thick_root.pc2` | 10 % root → JX-MT-100 at 150 mm: strak kink, LE G2 | linear strak: 9 knots, 0.087 mm (`FIT_TOL`), `STRAK_KINK` 2.2°, `LE_G2` 16 %, 1423.10 cm³; smooth strak: 0.012 mm, kink 0.09° |
 | T6 | `small_tip.pc2` | tip chord 2 mm: tip rule, vertical tip tangent | 316 stations, 3 knots, 0.010 mm, 1289.41 cm³ |
-| T7 | `VJX.glide2.pc2` | **real wing**: 1480 mm, dihedral 2.5°, 6/6 vs 7/7 cp, short root transition | 417 stations, 15 knots, 0.025 mm at 100 mm (`FIT_TOL`), 2.3 s; `flat` 2633.52, dihedral 2633.18 cm³ |
+| T7 | `f3f_wing.pc2` | typical wing: half span 1500 mm, root chord 220 mm, sweep, dihedral 2.5°, 1 % tip chord | 436 stations, 7 knots, 0.008 mm, 2.0 s; `flat` 2242.94, dihedral 2242.65 cm³ |
+| E1 | `error_airfoils.pc2` | missing airfoil file, airfoil not Bézier, LE curvature upper / lower different | P0, P1, P5 |
+| E2 | `error_dihedral.pc2` | dihedral 2° / 5°, kink at 600 mm | P2 |
 
+- **VJX.glide2** in this document is a real wing used during development, not part of the test wings: half span
+  1480 mm, dihedral 2.5°, root transition of 100 mm, 1 % tip chord, 6/6 and 7/7 control points. 2633.52 cm³.
 - T3/T4 accuracy reference: `simple_strak_airfoils/JX-MT-90 … 40.dat` (PC2's y(x) blend) – control-point
   blend deviates max. 0.053 % chord (0.074 mm).
 - Without gap, volume vs. a fine `Wing_3d` mesh: T1 842.62 / 842.46, T3 1321.76 / 1321.71 cm³.
 
 ### 9.3 Evaluation in CAD systems – what the viewer shows is not always our surface
 
-Our skins are plain B-splines, but unusual compared with a CAD loft:
+Our skins are plain B-splines, but unusual compared with a CAD loft (why: §13.1):
 
-| | our STEP skin (T7) | typical CAD loft |
+| | our STEP skin (VJX) | typical CAD loft |
 |---|---|---|
 | degree u × v | 6 × 3 (chordwise = the Bézier airfoil degree, up to 8) | 3 × 3 |
 | control points | 7 × 19 | many |
 | knots | chordwise none (one Bézier piece), spanwise simple (C2) | at the sections |
 | faces | one face per skin over the whole half span | often several |
 
-- **Onshape** converts on import to **bicubic** B-splines (T7 upper skin: 3 × 3, 67 × 49 control points,
+- **Onshape** converts on import to **bicubic** B-splines (VJX upper skin: 3 × 3, 67 × 49 control points,
   34 × 25 spans) with mostly **double knots**: control points appear in pairs, the converted surface is only C1
   at these knots. Slices are fine, but curvature combs – especially in the dense tip zone – show the
   converted surface, not ours.
 - **Rhino** keeps higher degrees; its zebra runs on the render mesh, which starts from the knot spans – with
   no chordwise knot the default mesh may be too coarse (noisy stripes, clean slices). Check: zebra
   "Adjust mesh…" finer, or `ExtractIsocurve` + `CurvatureGraph`.
+- **Fusion** – same effect: the curvature map is colored per vertex of the display mesh, so by default it shows
+  stepped, "rough" bands, especially at the tip where the curvature changes fast. Checking **"High quality"**
+  (Hohe Qualität) in the curvature map analysis gives a smooth map. A native Fusion loft has many knots and
+  therefore a finer default mesh, so it doesn't need this.
 - **Iso-curve combs** show the parametrization: at a vertical tip tangent the iso-lines turn into the cap
   within the last ~0.05 mm → spikes even on a flat skin.
 
@@ -405,16 +493,56 @@ Rule for testers: check a suspected artefact with a **planar section**, and look
 becomes a real problem: export our own cubic approximation with simple knots, or insert chordwise knots
 (shape unchanged) to help render meshes – not done, the sections and the other viewers are fine.
 
+### 9.4 Comparison with a Fusion loft
+
+A tester built his wing (half span 660 mm, root chord 150 mm, 8 mm tip, 3 airfoils, no dihedral – not part of the test
+wings) in Fusion with an AI-written script from the PC2 DXF (strak airfoils blended by chord, TE gap added
+afterwards). Both STEP files compared with OpenCascade: 12 planar cuts
+from root to tip, distance of the cut curves to the design reference (PC2's linear strak + TE gap from
+`Wing_Solid`), upper and lower side along the chord.
+
+| | Fusion loft | PC2 `Wing_Solid` |
+|---|---|---|
+| file size | 4.6 MB | 20 KB |
+| skins | 142 × 159 control points, degree 3 × 8 | 7 × 8 / 8 × 8, degree 6 / 7 × 3 |
+| faces | 2 skins, TE face, 2 caps – valid, closed | same |
+| TE gap | 0.40 mm | 0.40 mm (for the comparison; default 0.5) |
+| volume | 490.56 cm³ | 488.50 cm³ |
+| deviation from the design reference | ≤ 0.06 mm (systematic, see below) | ≤ 0.02 mm, mostly < 0.01 mm |
+| spanwise smoothness | no ripples (5–9 curvature extrema per iso-curve) | no ripples (1–7) |
+
+- Both build the same strak: camber differences ≤ 0.01 mm, zero at the sections.
+- The whole difference is the **TE gap method**: Fusion adds the gap thickness **linearly from the LE**
+  (≈ gap · x/c), ours ramps smoothly over the rear `x_blend` 80 % (near zero at the LE, §6.3). So Fusion is
+  up to 0.06 mm thicker around 30–50 % chord and slightly thinner at 80–90 % – the same at every station incl.
+  the root, and the reason for the +0.4 % volume.
+- The 8 mm tip needs no shear in Fusion; ours uses 83 % linear shear at the tip at gap 0.4.
+
 ---
 
 ## 10. Status and next steps
 
-Done: `Wing_Solid` with build steps and panels, `mesh()`, `Step_File`, `Exporter_STEP` with persistence,
-tests, beta test of the STEP files (Rhino, Onshape).
+Done: `Wing_Solid` with pre-check, build and panels, `mesh()`, `Step_File`, `Exporter_STEP` with persistence,
+tests, beta test of the STEP files (Rhino, Onshape, Fusion), missing airfoil files (P0), smooth strak (§5.5).
 
-Next: export dialog with task list and 3D preview (§8.4).
+Done UI: export dialog with pre-check, build, messages, planform and 3D item incl. tip view (§8.4).
 
-Later: dihedral kinks (§7.1), hinge-line curve (§7.2), planform diagram, zebra mode and knot lines (§8.4).
+Next: quality diagram item, `SPAN_C2` check, line toggles (§8.4).
+
+Later: dihedral kinks (§7.1), hinge-line curve (§7.2), zebra mode (§8.4).
+
+Open option – **rounded tip**: WingMaker rounds the tip in the **model**, not with a fillet: over the last
+"radius" of span the airfoil heights are scaled by cos φ, the TE moves forward, stations are placed by arc
+angle and the TE thickness closes to a minimum ("half round", e.g. radius 0.25 mm). This fits our station
+based fit (§5.2, §6.2) – no blend surfaces needed. Ask mold builders first whether they want it or sand the
+tip anyway.
+
+Credits: several checks and ideas come from WingMaker – smooth strak (§5.5), fold-back tolerance
+(SolidCraft "Bad Gap" at 0.16 µm confirms `TIP_FOLD_TOL`), exact cap planes, evenness, missing airfoil files
+(P0), the root fold with dihedral (first station at s ≥ ≈ 2·h·tan(dihedral)).
+
+Validation references: a tester's Fusion STEP – done (§9.4); a WingMaker STEP of VJX – compare with
+OpenCascade (volume, planar cuts in the tip zone, file size, control points).
 
 Open tuning during beta: `SPAN_FIT_TOL`, `H_MIN`, `LE_G1_ANGLE_WARN`, `LE_CURV_REL_WARN`, `TIP_SHEAR_FROM` / `_TO`.
 
@@ -441,7 +569,55 @@ Kept so that dropped approaches aren't tried again.
 | TE gap weights (§6.3) | fixed per side, `x_blend` 0.8 | per-station `set_te_gap` (extra span variation) |
 | Tip (§6.2) | full PC2 planform, constant gap, flat cap; ramp blended into a shear, `TIP_SHEAR_FROM` 0.1 | gap tapered to the thickness + P3 (thin, fragile tip); `thicken_tip` (thickness plateau, waves near the LE); shear blend from 0.25 (extra TE inflection on T6); shear over the whole wing |
 | LE G2 (§5.4) | required at sections (P5), measured between | adjusting `y₁` at every station (nonlinear in the blend, deviates from PC2's strak) |
-| Strak (O5) | PC2's semantics (blend by relative chord); smoothness from the fit | – note: a Bézier planform makes the root transition parabolic, which doubles the kink |
+| Strak (O5) | PC2's semantics (blend by relative chord); smooth strak (§5.5) as default – kinks rounded by a closed-form weight correction around each inner section | natural cubic spline weights (overshoot with close sections); smoothing over the whole span (changes the planform-driven part); smoothing spline on a grid (KKT – same result, more complex) – note: a Bézier planform makes the root transition parabolic, which doubles the kink |
 | Dihedral (§7.1) | `flat` default; root = bisector plane otherwise; panel concept | – |
 | STEP (§8.2) | AP214, mm only, full wing = two solids, `Step_File` in PC2 `model` | – |
 | CAD differences (§9.3) | export unchanged (degree n × 3, no chordwise knots) | own cubic export / knot insertion – only if a real problem shows up |
+
+---
+
+## 13. Background
+
+Explanations of the "why" behind the design – for documentation, testers and support questions.
+
+### 13.1 Why the skins have no chordwise knots
+
+Each skin is **one face over the whole half span**, with **no chordwise knots** and only a few spanwise knots
+(VJX: 15). The reason: each airfoil side is a **single Bézier curve**, and the surface keeps that curve exactly.
+
+**1. A Bézier curve is a B-spline without interior knots.** An AE Bézier airfoil side – e.g. 7 control points,
+degree 6 – is one polynomial piece from LE to TE. As a B-spline its knot vector is just
+`[0,0,0,0,0,0,0, 1,1,1,1,1,1,1]`: only end knots. So chordwise the surface is perfectly smooth – no joints, no
+changes of curvature behaviour along the chord.
+
+**2. All stations have the same kind of curve.** `prepare_sections` raises all master airfoils to a common degree
+(VJX: 6 / 6). Blending, the TE gap and the 3D placement only *move* control points, they never change the
+structure. Every station is the same type of Bézier curve with different control points.
+
+**3. The surface is "Bézier chordwise × B-spline spanwise".** For each of the 7 chordwise control-point indices,
+that control point at all ~417 stations forms a 3D point row along the span. `fit_span` fits a cubic B-spline
+through each row. The result is one tensor-product surface per skin:
+- chordwise: degree 6, 7 control points, no interior knots – exactly the Bézier airfoil
+- spanwise: degree 3, 19 control points, knots where the fit needs them
+
+**4. Where the spanwise knots come from.** The fit starts with `N_KNOTS_INITIAL` knots and adds more only where
+the deviation from the PC2 strak exceeds `SPAN_FIT_TOL` (§5.3). On VJX: at the strak kink near the root
+(100 mm) and in the tip zone, where chord and thickness change quickly. The knots show where the strak is
+"difficult".
+
+**Compared with a typical CAD loft** (Fusion, Rhino):
+- the airfoils come in as `.dat` points and become cubic splines with ~100–200 points – roughly one chordwise
+  knot per point
+- for the loft all section curves need one common knot vector, so the knots of all airfoils are merged – a
+  surface with hundreds of chordwise knots, often split into one face per section pair
+
+**Consequences**
+- Our surface is **exact** (the real Bézier airfoil), **compact** (7 × 19 control points) and as smooth as
+  possible. Example (§9.4): the Fusion loft has 142 × 159 control points per skin and
+  4.6 MB, ours 7 × 8 and 20 KB – for the same shape within 0.06 mm.
+- CAD meshers start their display mesh from the knot spans. For a native loft that is already a fine grid;
+  for our surface it is a single span chordwise, so the first mesh is coarse. That's why curvature and zebra
+  views can look stepped until "High quality" or a finer mesh is chosen (§9.3, CAD viewing hint in §8.4) – the
+  surface itself is unchanged.
+- Inserting chordwise knots would not change the shape, only give the mesher more starting points – the
+  option noted in §9.3, not done so far.
