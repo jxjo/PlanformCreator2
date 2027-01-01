@@ -1,6 +1,6 @@
 # Wing_Solid – Design
 
-Status: **model and STEP export implemented and beta tested** – UI (§8.4) with pre-check, build, quality and export implemented, zebra open  
+Status: **model and STEP export implemented and beta tested** – UI (§8.4) with pre-check, build, quality, zebra and export implemented  
 Scope: smooth, closed 3D solid of a PC2 wing for mold making, exported as STEP – without external CAD dependencies.
 
 ---
@@ -341,7 +341,7 @@ Assessed along the span after the build (`Solid_Quality`: `s`, `dev_upper`, `dev
 | Is it still my wing? | **deviation from PC2's strak** (incl. TE gap), normal to the surface, largest along the chord | the only figure which differs clearly between wings; includes smooth strak, span fit and the outline |
 | Which cutter? | LE radius at root and tip | smallest radius in the mold |
 | Is the parting line flat? | `parting_z` – height range of LE and TE by twist | 0 without twist; dihedral isn't taken into account |
-| Is it smooth? | `STRAK_KINK` (pre-check); zebra planned (§8.4) | – |
+| Is it smooth? | zebra stripes in the 3D view (§8.4), `STRAK_KINK` (pre-check) | the way builders check it in CAD |
 
 `normal_distance()`: a shift along the curve (reparametrization) is no deviation. 0.1 mm is fine: VJX 0.06 mm, thick root
 0.20 mm (smooth strak) / 0.09 mm (linear).
@@ -420,7 +420,7 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
 |---|---|---|
 | **Pre-Check** (planform) | result of `pre_check()`, ~0.3 s | when shown and after a parameter of the solid changed |
 | **Solid Wing** (3D solid) | `te_gap`, `x_blend`, `flat` (only with dihedral), `smooth_strak`, *Generate*, result of `build()`, ~2 s | button *Generate* |
-| **Quality** (quality) | result, LE radius, parting line | with *Generate* |
+| **Quality** (quality) | result, LE radius, parting line, *Zebra stripes* (3D solid) | with *Generate* |
 | **Export** | file name, directory, `full_wing`, `fuselage` | – |
 
 **Behaviour**
@@ -441,6 +441,10 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
   range are a line or band with a label below.
 - **3D solid** – `Item_Wing_Solid_3d` shows `Wing_Solid.mesh()` (R8), with a *Tip* view from behind. Without OpenGL
   (`Diagram_Item_3D.check_ready()` False) the item is missing, export still works.
+  **Zebra stripes:** reflections of parallel light strips at infinite distance, calculated per pixel in a shader
+  (`SHADER_ZEBRA`). The strips are diagonal, so they show changes along the chord and the span. The normals are the exact
+  ones of the surface (`BSpline_Surface.normals()`), so there are none of the viewer effects of §9.3. Strips finer than a pixel
+  are gray (LE). A jump of the stripes is an edge, a kink a jump of the curvature, waves are ripples.
 
 - **Quality** – `Item_Solid_Quality` with `Solid_Quality_Artist`: deviation of upper and lower side along the span, the range
   being fine in green, sections and messages. Switched on after *Generate*. Needs no OpenGL.
@@ -448,8 +452,6 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
 **Planned**
 - **3D solid** – line toggles (LE / TE, sections, hinge line); color modes *deviation* (fit deviation per station) and *knot
   lines* (where the fit refined – no seams).
-- **Zebra** in the 3D view – the way builders check smoothness in CAD. Needs vertex normals: an analytic derivative in
-  `BSpline_Surface`, so there are none of the viewer effects of §9.3.
 - **CAD viewing hint** – `Diagram_Step.CAD_HINT`, not shown yet: a rough curvature view in CAD is a matter of the display mesh
   ("High quality"), the exported surface is always the same (§9.3).
 
@@ -561,9 +563,9 @@ tests, beta test of the STEP files (Rhino, Onshape, Fusion), missing airfoil fil
 
 Done UI: export dialog with pre-check, build, messages, planform and 3D item incl. tip view (§8.4).
 
-Next: zebra, line toggles (§8.4). Later: panel joints at corners of the outline (§8.1.3).
+Next: panel joints at corners of the outline and dihedral kinks (§7.1, §8.1.3). Later: line toggles (§8.4).
 
-Later: dihedral kinks (§7.1), hinge-line curve (§7.2), zebra mode (§8.4).
+Later: hinge-line curve (§7.2).
 
 Open option – **rounded tip**: WingMaker rounds the tip in the **model**, not with a fillet: over the last
 "radius" of span the airfoil heights are scaled by cos φ, the TE moves forward, stations are placed by arc

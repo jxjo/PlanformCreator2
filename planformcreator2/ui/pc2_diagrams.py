@@ -18,7 +18,7 @@ from PyQt6.QtWidgets        import QFileDialog
 
 from airfoileditor.base.widgets         import * 
 from airfoileditor.base.diagram         import * 
-from airfoileditor.base.panels          import Container_Panel, MessageBox, Toaster, add_section_caption
+from airfoileditor.base.panels          import Container_Panel, MessageBox, Toaster, add_section_caption, Dialog_Modal
 
 from airfoileditor.model.polar_set      import *
 from airfoileditor.model.xo2_driver     import Worker
@@ -3056,14 +3056,25 @@ class Diagram_Wing (Diagram_Abstract):
         """ open export 3D wing to STL dialog """
 
         dialog = Dialog_Export_STL (self.panel_export, self.wing, parentPos=(1.3,0.0), dialogPos=(0,1.2))  
-        dialog.exec()     
+        self._exec_dialog_3d (dialog)
 
 
     def export_step (self):
         """ open export 3D wing to STEP dialog """
 
         dialog = Dialog_Export_STEP (self.window(), self.wing, parentPos=(0.5,0.5), dialogPos=(0.5,0.5))  
-        dialog.exec()     
+        self._exec_dialog_3d (dialog)
+
+
+    def _exec_dialog_3d (self, dialog : Dialog_Modal):
+        """ 
+        run a modal dialog having a 3D view and delete it afterwards
+
+        After exec() PyQt leaves the dialog to Python's garbage collection - despite of its parent. This may
+        happen much later while another 3D view is painting, which then loses its OpenGL context.
+        """
+        dialog.exec()
+        dialog.deleteLater()
 
 
     @property

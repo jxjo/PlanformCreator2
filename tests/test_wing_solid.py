@@ -690,6 +690,19 @@ class QualityAndMeshTests (unittest.TestCase):
         self.assertAlmostEqual (self.strak.volume / 1000.0, 1354.17, delta=0.5)   # OpenCascade, design §9.2
 
 
+    def test_surface_normals (self):
+        """Exact normals - equal to finite differences, also valid at a tip with a vertical tangent (small_tip)."""
+        u, v = np.linspace (0.0, 1.0, 21), np.linspace (0.0, 1.0, 31)
+        for name in ("simple_twisted", "small_tip"):
+            with self.subTest (name):
+                skin    = built_solid (name).panels[0].fit.upper
+                normals = skin.normals (u, v)
+                self.assertTrue (np.allclose (np.linalg.norm (normals, axis=2), 1.0))
+                for i, j in ((3, 5), (10, 15), (18, 25)):
+                    ref = skin.normal (u[i], v[j], 1e-5)
+                    self.assertTrue (np.allclose (normals[i, j], ref / np.linalg.norm (ref), atol=1e-5))
+
+
     def test_mesh_closed_and_outwards (self):
         vertices, faces = self.strak.mesh (21, 31)
         edges = np.sort (np.concatenate ((faces[:, [0, 1]], faces[:, [1, 2]], faces[:, [2, 0]])), axis=1)

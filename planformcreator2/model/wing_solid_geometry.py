@@ -160,6 +160,30 @@ class BSpline_Surface (NamedTuple):
         return np.cross (su, sv)
 
 
+    def normals (self, u, v) -> np.ndarray:
+        """Grid of unit surface normals Su x Sv (len(u), len(v), 3) - by the exact derivatives."""
+        Bu, Bv   = bspline_basis (self.knots_u, self.degree_u, u), bspline_basis (self.knots_v, self.degree_v, v)
+        dBu, dBv = bspline_basis (self.knots_u[1:-1], self.degree_u - 1, u), bspline_basis (self.knots_v[1:-1], self.degree_v - 1, v)
+
+        # control points of the derivatives
+
+        du  = self.degree_u / (self.knots_u[self.degree_u + 1:-1] - self.knots_u[1:-self.degree_u - 1])
+        dv  = self.degree_v / (self.knots_v[self.degree_v + 1:-1] - self.knots_v[1:-self.degree_v - 1])
+        cpu = np.diff (self.cpoints, axis=0) * du[:, None, None]
+        cpv = np.diff (self.cpoints, axis=1) * dv[None, :, None]
+
+        normals = np.cross (np.einsum ("ai,ijc,bj->abc", dBu, cpu, Bv), np.einsum ("ai,ijc,bj->abc", Bu, cpv, dBv))
+        length  = np.linalg.norm (normals, axis=2)
+
+        # Su and Sv can be parallel at a tip with a vertical tangent - take the normal of the station before
+
+        for j in np.nonzero ((length < 1e-9 * length.max ()).any (axis=0))[0]:
+            i = length[:, j] < 1e-9 * length.max ()
+            k = j - 1 if j > 0 else 1
+            normals[i, j], length[i, j] = normals[i, k], length[i, k]
+        return normals / length[..., None]
+
+
 
 class Plane (NamedTuple):
     """Plane of a cap - normal points outwards."""

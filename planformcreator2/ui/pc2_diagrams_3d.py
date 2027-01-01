@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gc
 import itertools
 import logging
 import math
@@ -61,6 +62,18 @@ if gl is not None:
         view the camera is far away, so the depth resolution gets too coarse for a thin wing -
         the lower surface shines through the upper one. Depth resolution scales with the near clip.
         """
+
+        @override
+        def paintGL(self):
+            """Paint without garbage collection - deleting another GL view takes the current OpenGL context away."""
+            gc_enabled = gc.isenabled()
+            gc.disable()
+            try:
+                super().paintGL()
+            finally:
+                if gc_enabled:
+                    gc.enable()
+
 
         def projectionMatrix(self, region, viewport):
             x0, y0, w, h = viewport
@@ -897,7 +910,21 @@ class Item_Wing_Solid_3d(Diagram_Item_3D):
 
 
     def setup_artists(self) -> None:
-        self._add_artist(Wing_Solid_Artist_3d(self, lambda: self.built_solid))
+        self._solid_artist = Wing_Solid_Artist_3d(self, lambda: self.built_solid)
+        self._add_artist(self._solid_artist)
+
+
+    @property
+    def show_zebra(self) -> bool:
+        """Show zebra stripes on the solid to check its smoothness."""
+        return self._solid_artist.show_zebra
+
+
+    def set_show_zebra(self, value: bool) -> None:
+        """Switch the zebra stripes on or off - shows self if needed."""
+        self._solid_artist.set_show_zebra(value)
+        if value and not self.show:
+            self.set_show(True)
 
 
     @override
@@ -1260,6 +1287,15 @@ class Diagram_Step (Diagram):
             Label (l,r,0, get=self._parting_text, style=style.COMMENT, hide=lambda: self.solid.quality is None,
                    toolTip="Leading and trailing edge, where the halves of a mold are parted.\n"
                            "They are in a plane if the wing has no twist. Dihedral isn't taken into account.")
+            r += 1
+            CheckBox (l,r,0, text="Zebra stripes", 
+                      obj=lambda: self._item_solid, prop=Item_Wing_Solid_3d.show_zebra,
+                      hide=lambda: self._item_solid is None or not self.solid.is_built,
+                      toolTip="Reflections of light strips on the surface to check its smoothness.\n"
+                              "Rotate the wing - the stripes should flow evenly over the surface:\n\n"
+                              "- stripes jump: there is an edge\n"
+                              "- stripes have a kink: the curvature changes abruptly\n"
+                              "- stripes are wavy: the surface has ripples")
             r += 1
             Label (l,r,0, get="Not generated yet", style=style.COMMENT, hide=lambda: self.solid.is_built)
 

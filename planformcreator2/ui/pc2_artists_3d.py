@@ -16,7 +16,6 @@ except ImportError:
 
 from airfoileditor.base.artist import Artist
 
-from ..model.wing_solid import N_MESH_U, N_MESH_V
 from ..model.wing_solid_geometry import shell_mesh
 from .pc2_artists import (COLOR_BOX, COLOR_EXTRA_SECTION, COLOR_SECTION, COLOR_LE, 
                           random_colors, VLM_Panels_Artist)
@@ -35,6 +34,11 @@ LIGHT_KEY        = (-1.0, 0.0, 0.5)                     # key light in world coo
 LIGHT_KEY_SHARE  = 1.2                                  # share of the key light - high, as grazing light is weak
 LIGHT_HEAD_SHARE = 0.3                                  # share of the head light from the camera
 LIGHT_AMBIENT    = 0.2                                  # share of ambient light
+
+SHADER_ZEBRA     = "pc2Zebra"                           # shader name of the zebra stripes
+ZEBRA_DIRECTION  = (1.0, 1.0, 0.0)                      # the light strips are diagonal - so they show chord- and spanwise changes
+ZEBRA_STRIPES    = 72.0                                 # number of strip pairs in 180° of the surrounding - 1.25° of the surface each
+ZEBRA_SOFT       = 0.1                                  # softness of the edges of a strip
 
 
 def _register_lit_shader () -> None:
@@ -84,8 +88,80 @@ def _register_lit_shader () -> None:
                  "u_shares"   : [LIGHT_KEY_SHARE, LIGHT_HEAD_SHARE, LIGHT_AMBIENT]})
 
 
+def _register_zebra_shader () -> None:
+    """
+    Register a shader for zebra stripes - reflections of parallel light strips on the surface.
+
+    The strips are around the model at infinite distance. The pattern depends only on the direction of
+    the reflection, so on the surface normal and the direction of the view. A kink in the surface is a
+    jump of the stripes, a change of curvature a kink of the stripes, a ripple makes them wavy.
+    """
+    shaders.ShaderProgram (SHADER_ZEBRA, [
+        shaders.VertexShader ("""
+            uniform mat4 u_mvp;
+            uniform mat3 u_normal;
+            attribute vec4 a_position;
+            attribute vec3 a_normal;
+            varying vec3 v_normal;
+            varying vec3 v_view;
+            void main() {
+                v_normal = a_normal;
+                v_view = vec3(0.0, 0.0, -1.0) * u_normal;
+                gl_Position = u_mvp * a_position;
+            }
+        """),
+        shaders.FragmentShader ("""
+            #ifdef GL_ES
+              #ifdef GL_OES_standard_derivatives
+                #extension GL_OES_standard_derivatives : enable
+                #define HAS_FWIDTH
+              #endif
+              precision highp float;
+            #else
+              #define HAS_FWIDTH
+            #endif
+            uniform float u_direction[3];
+            uniform float u_stripes[2];
+            varying vec3 v_normal;
+            varying vec3 v_view;
+            void main() {
+                vec3 n      = normalize(v_normal);
+                vec3 view   = normalize(v_view);
+                vec3 dir    = normalize(vec3(u_direction[0], u_direction[1], u_direction[2]));
+                float angle = asin(clamp(dot(reflect(view, n), dir), -1.0, 1.0));
+                float phase = 2.0 * u_stripes[0] * angle;
+                float soft  = u_stripes[1];
+                float fade  = 1.0;
+                #ifdef HAS_FWIDTH
+                float pixel = fwidth(phase);                // smooth edges - gray if finer than some pixels (LE)
+                soft = max(soft, 0.75 * pixel);
+                fade = clamp(2.0 - pixel, 0.0, 1.0);
+                #endif
+                float s     = mix(0.5, smoothstep(-soft, soft, sin(phase)), fade);
+                float light = 0.7 + 0.3 * max(-dot(n, view), 0.0);
+                gl_FragColor = vec4(vec3(mix(0.08, 0.95, s) * light), 1.0);
+            }
+        """),
+    ], uniforms={"u_direction": list (ZEBRA_DIRECTION),
+                 "u_stripes"  : [ZEBRA_STRIPES, ZEBRA_SOFT]})
+
+
 if shaders is not None:
     _register_lit_shader ()
+    _register_zebra_shader ()
+
+
+    class Mesh_Data_Normals (gl.MeshData):
+        """MeshData with given vertex normals - instead of normals averaged from the triangles"""
+
+        def __init__ (self, *args, normals: np.ndarray, **kwargs):
+            self._normals_given = np.ascontiguousarray (normals, dtype=np.float32)
+            super().__init__ (*args, **kwargs)
+
+
+        def vertexNormals (self, indexed=None):
+            """the given normals"""
+            return self._normals_given if indexed is None else self._normals_given[self.faces()]
 
 
 
@@ -827,10 +903,40 @@ class Wing_Solid_Artist_3d(Artist_3d):
     """
     Paint the smooth closed solid of a Wing_Solid [mm] - shaded skins sampled from the fitted surfaces
     with the LE, TE and cap edges as contour. Data object is the built Wing_Solid (None: nothing to paint).
+
+    Optional with zebra stripes to check the smoothness. The normals are the exact ones of the surfaces,
+    so the stripes don't depend on the triangles of the mesh.
     """
 
     COLOR_SURFACE = (0.8, 0.8, 0.8, 1.0)
     COLOR_CONTOUR = (0.6, 0.6, 0.6, 0.8)
+
+    N_U           = 81                                  # chordwise points per side
+    N_V           = 401                                 # spanwise points per panel
+
+
+    def __init__(self, *args, **kwargs):
+        self._show_zebra  = False
+        self._mesh_items  : list[Any] = []              # GLMeshItem of each panel
+        super().__init__(*args, **kwargs)
+
+
+    @property
+    def show_zebra(self) -> bool:
+        """Show zebra stripes instead of the shaded surface."""
+        return self._show_zebra
+
+
+    def set_show_zebra(self, value: bool) -> None:
+        """Switch the zebra stripes on or off."""
+        self._show_zebra = bool(value)
+        for item in self._mesh_items:
+            item.setShader(self._shader)
+
+
+    @property
+    def _shader(self) -> str:
+        return SHADER_ZEBRA if self._show_zebra else SHADER_LIT
 
 
     @property
@@ -839,22 +945,25 @@ class Wing_Solid_Artist_3d(Artist_3d):
 
 
     def _plot(self) -> None:
-        u = (1.0 - np.cos(np.linspace(0.0, np.pi, N_MESH_U))) / 2.0        # cosine spacing like Wing_Solid.mesh
-        w = (1.0 - np.cos(np.linspace(0.0, np.pi, N_MESH_V))) / 2.0
+        u = (1.0 - np.cos(np.linspace(0.0, np.pi, self.N_U))) / 2.0        # cosine spacing like Wing_Solid.mesh
+        w = (1.0 - np.cos(np.linspace(0.0, np.pi, self.N_V))) / 2.0
+        self._mesh_items = []
 
         for panel in self.wing_solid.panels:
             upper = panel.fit.upper.eval(u, w)
             lower = panel.fit.lower.eval(u, w)
-            vertices, faces = self._shading_mesh(upper, lower)
-
-            self._add_item(gl.GLMeshItem(
-                meshdata=gl.MeshData(vertexes=vertices, faces=faces.astype(np.int32)),
+            vertices, faces, normals = self._shading_mesh(upper, lower, panel.fit.upper.normals(u, w),
+                                                          -panel.fit.lower.normals(u, w))
+            mesh_item = gl.GLMeshItem(
+                meshdata=Mesh_Data_Normals(vertexes=vertices, faces=faces.astype(np.int32), normals=normals),
                 smooth=True,
-                shader=SHADER_LIT,
+                shader=self._shader,
                 color=self.COLOR_SURFACE,
                 drawEdges=False,
                 glOptions="opaque",
-            ))
+            )
+            self._mesh_items.append(mesh_item)
+            self._add_item(mesh_item)
             self._add_bounds(vertices)
 
             self._add_item(gl.GLLinePlotItem(pos=self._contour_segments(upper, lower), mode="lines",
@@ -865,11 +974,12 @@ class Wing_Solid_Artist_3d(Artist_3d):
 
 
     @staticmethod
-    def _shading_mesh(upper: np.ndarray, lower: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    def _shading_mesh(upper: np.ndarray, lower: np.ndarray, normals_upper: np.ndarray,
+                      normals_lower: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Vertices and faces of a closed panel for smooth shading - TE face and caps get their own
-        vertices, so smooth shading doesn't round the sharp edges (see Wing_Surface_Artist_3d).
-        Relies on the triangle order of shell_mesh.
+        Vertices, faces and vertex normals of a closed panel for smooth shading - TE face and caps get their
+        own vertices, so smooth shading doesn't round the sharp edges (see Wing_Surface_Artist_3d).
+        The skins have the given normals. Relies on the vertex and triangle order of shell_mesh.
         """
         vertices, faces = shell_mesh(upper, lower)
         n_u, n_v = upper.shape[:2]
@@ -880,14 +990,24 @@ class Wing_Solid_Artist_3d(Artist_3d):
 
         parts_vertices = [vertices]
         parts_faces    = [faces[:n_skins]]
+        parts_normals  = [normals_upper.reshape(-1, 3), normals_lower[1:].reshape(-1, 3)]
         n_vertices     = len(vertices)
         for i0, i1 in zip(ends[:-1], ends[1:]):                         # TE face, root cap, tip cap
             used, local_faces = np.unique(faces[i0:i1], return_inverse=True)
+            local_faces = local_faces.reshape(-1, 3)
             parts_vertices.append(vertices[used])
-            parts_faces.append(local_faces.reshape(-1, 3) + n_vertices)
+            parts_faces.append(local_faces + n_vertices)
             n_vertices += len(used)
 
-        return np.vstack(parts_vertices), np.vstack(parts_faces)
+            # normals of the vertices - mean of their triangles weighted by area
+
+            a, b, c = (vertices[used][local_faces[:, i]] for i in range(3))
+            normals = np.zeros((len(used), 3))
+            for i in range(3):
+                np.add.at(normals, local_faces[:, i], np.cross(b - a, c - a))
+            parts_normals.append(normals / np.maximum(np.linalg.norm(normals, axis=1), 1e-12)[:, None])
+
+        return np.vstack(parts_vertices), np.vstack(parts_faces), np.vstack(parts_normals)
 
 
     @staticmethod
