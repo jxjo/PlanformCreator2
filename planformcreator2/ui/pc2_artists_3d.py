@@ -25,6 +25,7 @@ if TYPE_CHECKING:
     from pyqtgraph.opengl.GLGraphicsItem import GLGraphicsItem
     from ..model.VLM_wing import VLM_OpPoint, VLM_Panel, VLM_Wing
     from ..model.wing_3d import Wing_3d
+    from ..model.wing_exports import Exporter_STEP
     from ..model.wing_solid import Wing_Solid
     from .pc2_diagrams_3d import Diagram_Item_3D
 
@@ -39,6 +40,7 @@ SHADER_ZEBRA     = "pc2Zebra"                           # shader name of the zeb
 ZEBRA_DIRECTION  = (1.0, 1.0, 0.0)                      # the light strips are diagonal - so they show chord- and spanwise changes
 ZEBRA_STRIPES    = 72.0                                 # number of strip pairs in 180° of the surrounding - 1.25° of the surface each
 ZEBRA_SOFT       = 0.1                                  # softness of the edges of a strip
+ZEBRA_FADE       = (2.3, 3.1)                           # strips fade into a shaded surface: from, to phase per pixel - 3.1 is a strip of 1 pixel
 
 
 def _register_lit_shader () -> None:
@@ -114,36 +116,44 @@ def _register_zebra_shader () -> None:
             #ifdef GL_ES
               #ifdef GL_OES_standard_derivatives
                 #extension GL_OES_standard_derivatives : enable
-                #define HAS_FWIDTH
+                #define HAS_DERIVATIVES
               #endif
               precision highp float;
             #else
-              #define HAS_FWIDTH
+              #define HAS_DERIVATIVES
             #endif
             uniform float u_direction[3];
-            uniform float u_stripes[2];
+            uniform float u_stripes[4];                     // number, softness, fade from, fade to
             varying vec3 v_normal;
             varying vec3 v_view;
             void main() {
                 vec3 n      = normalize(v_normal);
                 vec3 view   = normalize(v_view);
                 vec3 dir    = normalize(vec3(u_direction[0], u_direction[1], u_direction[2]));
-                float angle = asin(clamp(dot(reflect(view, n), dir), -1.0, 1.0));
-                float phase = 2.0 * u_stripes[0] * angle;
+                float refl  = clamp(dot(reflect(view, n), dir), -1.0, 1.0);
+                float phase = 2.0 * u_stripes[0] * asin(refl);
                 float soft  = u_stripes[1];
                 float fade  = 1.0;
-                #ifdef HAS_FWIDTH
-                float pixel = fwidth(phase);                // smooth edges - gray if finer than some pixels (LE)
-                soft = max(soft, 0.75 * pixel);
-                fade = clamp(2.0 - pixel, 0.0, 1.0);
+                #ifdef HAS_DERIVATIVES
+                // change of phase within a pixel by the change of the normal - fwidth(phase) is wrong at tiny triangles (LE)
+                vec3 nx     = dFdx(v_normal);
+                vec3 ny     = dFdy(v_normal);
+                vec2 change = -2.0 * (dot(n, dir) * vec2(dot(view, nx), dot(view, ny)) +
+                                      dot(view, n) * vec2(dot(nx, dir), dot(ny, dir)));
+                float pixel = 2.0 * u_stripes[0] * length(change) / sqrt(max(1.0 - refl * refl, 1e-4));
+                soft = max(soft, 0.5 * pixel);              // smooth edges - fade only if finer than the pixels
+                fade = clamp((u_stripes[3] - pixel) / (u_stripes[3] - u_stripes[2]), 0.0, 1.0);
+                // no single strip pixels where the surface turns by more than some degrees within a pixel
+                fade *= 1.0 - smoothstep(0.05, 0.1, max(length(nx), length(ny)));
                 #endif
-                float s     = mix(0.5, smoothstep(-soft, soft, sin(phase)), fade);
-                float light = 0.7 + 0.3 * max(-dot(n, view), 0.0);
-                gl_FragColor = vec4(vec3(mix(0.08, 0.95, s) * light), 1.0);
+                float facing = max(-dot(n, view), 0.0);
+                float strip  = mix(0.08, 0.95, smoothstep(-soft, soft, sin(phase))) * (0.7 + 0.3 * facing);
+                float shaded = 0.2 + 0.6 * facing;          // a nose too small for strips looks round and not flat gray
+                gl_FragColor = vec4(vec3(mix(shaded, strip, fade)), 1.0);
             }
         """),
     ], uniforms={"u_direction": list (ZEBRA_DIRECTION),
-                 "u_stripes"  : [ZEBRA_STRIPES, ZEBRA_SOFT]})
+                 "u_stripes"  : [ZEBRA_STRIPES, ZEBRA_SOFT, *ZEBRA_FADE]})
 
 
 if shaders is not None:
@@ -904,20 +914,29 @@ class Wing_Solid_Artist_3d(Artist_3d):
     Paint the smooth closed solid of a Wing_Solid [mm] - shaded skins sampled from the fitted surfaces
     with the LE, TE and cap edges as contour. Data object is the built Wing_Solid (None: nothing to paint).
 
+    Shows the right half or the full wing with its halves moved apart by the fuselage width - like the export.
+    TE face, root and tip cap are colored to distinguish them from the skins.
+
     Optional with zebra stripes to check the smoothness. The normals are the exact ones of the surfaces,
-    so the stripes don't depend on the triangles of the mesh.
+    so the stripes don't depend on the triangles of the mesh. The colored faces are flat - they have no stripes.
     """
 
     COLOR_SURFACE = (0.8, 0.8, 0.8, 1.0)
+    COLOR_FACES   = (1.0, 0.65, 0.3, 1.0)               # TE face and caps - bright, as they get no key light
     COLOR_CONTOUR = (0.6, 0.6, 0.6, 0.8)
 
     N_U           = 81                                  # chordwise points per side
     N_V           = 401                                 # spanwise points
 
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, exporter_fn: Callable[[], Exporter_STEP] | None = None, **kwargs):
+        """
+        Args:
+            exporter_fn: returns the Exporter_STEP with the settings of the full wing - None: right half only
+        """
+        self._exporter_fn = exporter_fn
         self._show_zebra  = False
-        self._mesh_item   : Any = None                  # GLMeshItem of the surface
+        self._skin_items  : list = []                   # GLMeshItem of the skins of each half
         super().__init__(*args, **kwargs)
 
 
@@ -930,8 +949,8 @@ class Wing_Solid_Artist_3d(Artist_3d):
     def set_show_zebra(self, value: bool) -> None:
         """Switch the zebra stripes on or off."""
         self._show_zebra = bool(value)
-        if self._mesh_item is not None:
-            self._mesh_item.setShader(self._shader)
+        for item in self._skin_items:
+            item.setShader(self._shader)
 
 
     @property
@@ -953,20 +972,41 @@ class Wing_Solid_Artist_3d(Artist_3d):
         lower = fit.lower.eval(u, v)
         vertices, faces, normals = self._shading_mesh(upper, lower, fit.upper.normals(u, v), -fit.lower.normals(u, v))
 
-        self._mesh_item = gl.GLMeshItem(
-            meshdata=Mesh_Data_Normals(vertexes=vertices, faces=faces.astype(np.int32), normals=normals),
-            smooth=True,
-            shader=self._shader,
-            color=self.COLOR_SURFACE,
-            drawEdges=False,
-            glOptions="opaque",
-        )
-        self._add_item(self._mesh_item)
-        self._add_bounds(vertices)
+        contour = self._contour_segments(upper, lower)
 
-        self._add_item(gl.GLLinePlotItem(pos=self._contour_segments(upper, lower), mode="lines",
-                                         color=self.COLOR_CONTOUR, width=1.0, antialias=True,
-                                         glOptions="translucent"))
+        # right half - or both halves, the left one is mirrored
+
+        exporter = self._exporter_fn() if self._exporter_fn is not None else None
+        is_full  = exporter is not None and exporter.full_wing
+        offset   = np.array([0.0, exporter.fuselage_width / 2.0 if is_full else 0.0, 0.0])
+
+        n_skins  = 4 * (self.N_U - 1) * (self.N_V - 1)                      # triangles of the skins - they are the first
+
+        self._skin_items = []
+        for sign in (1.0, -1.0) if is_full else (1.0,):
+            mirror    = np.array([1.0, sign, 1.0])
+            points    = (vertices + offset) * mirror
+            triangles = faces[:, ::int(sign)].astype(np.int32)              # left: reversed - outwards
+
+            for is_skin in (True, False):
+                item = gl.GLMeshItem(
+                    meshdata=Mesh_Data_Normals(vertexes=points,
+                                               faces=triangles[:n_skins] if is_skin else triangles[n_skins:],
+                                               normals=normals * mirror),
+                    smooth=True,
+                    shader=self._shader if is_skin else SHADER_LIT,
+                    color=self.COLOR_SURFACE if is_skin else self.COLOR_FACES,
+                    drawEdges=False,
+                    glOptions="opaque",
+                )
+                self._add_item(item)
+                if is_skin:
+                    self._skin_items.append(item)
+            self._add_bounds(points)
+
+            self._add_item(gl.GLLinePlotItem(pos=(contour + offset) * mirror, mode="lines",
+                                             color=self.COLOR_CONTOUR, width=1.0, antialias=True,
+                                             glOptions="translucent"))
 
         self.set_help_message("Drag to rotate, Scroll to zoom, Ctrl-Drag to pan")
 
@@ -1013,7 +1053,7 @@ class Wing_Solid_Artist_3d(Artist_3d):
         """Line segment end points of the LE, both TE edges and the root and tip outline of a panel."""
         lines = [upper[0], upper[-1], lower[-1]]
         for j in (0, -1):
-            lines.append(np.vstack((upper[:, j], lower[::-1, j], upper[-1:, j])))       # closed with the TE
+            lines.append(np.vstack((upper[:, j], lower[::-1, j])))                      # LE - TE - LE
         return np.concatenate([np.stack((line[:-1], line[1:]), axis=1).reshape(-1, 3) for line in lines])
 
 

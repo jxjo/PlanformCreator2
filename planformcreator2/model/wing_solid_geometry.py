@@ -253,41 +253,105 @@ class Airfoil_Solid:
         return f"<{type (self).__name__} '{self.name}' degrees {self.degrees}>"
 
 
+    @classmethod
+    def is_bezier_based (cls, airfoil: Airfoil) -> bool:
+        """True if airfoil has a Bezier geometry or a .bez airfoil beside its file (P1)."""
+        return cls._bezier_geometry (airfoil)[0] is not None
+
+
+    @classmethod
+    def bezier_deviation (cls, airfoil: Airfoil) -> float | None:
+        """Max deviation (chord = 1) of the .bez airfoil beside airfoil - 0 if airfoil itself is Bezier, None if there is no Bezier."""
+        return cls._bezier_geometry (airfoil)[1]
+
+
     @staticmethod
-    def is_bezier_based (airfoil: Airfoil) -> bool:
-        """True if airfoil has a Bezier geometry or a .bez airfoil beside its .dat file (P1)."""
-        return Airfoil_Solid._bezier_geometry (airfoil) is not None
+    def bezier_path (airfoil: Airfoil) -> Path:
+        """Path of the .bez airfoil to create beside airfoil - like AirfoilEditor with the suffix '_bezier'."""
+        path = Path (airfoil.pathFileName_abs)
+        return path.with_name (path.stem + Airfoil_Bezier.NAME_SUFFIX + Airfoil_Bezier.Extension)
 
 
     @classmethod
     def from_airfoil (cls, airfoil: Airfoil) -> Airfoil_Solid:
-        """Copy of the control points of a Bezier based airfoil - or of the .bez airfoil beside its .dat file."""
-        geo = cls._bezier_geometry (airfoil)
+        """Copy of the control points of a Bezier based airfoil - or of the .bez airfoil beside its file."""
+        geo, _ = cls._bezier_geometry (airfoil)
         if geo is None:
             raise ValueError (f"Airfoil '{airfoil.name}' is not Bezier based")
         return cls (geo.upper.curve.cpoints, geo.lower.curve.cpoints, airfoil.name)
 
 
-    @staticmethod
-    def _bezier_geometry (airfoil: Airfoil) -> Geometry_Bezier | None:
-        """Bezier geometry of airfoil - for a .dat airfoil the one of a .bez airfoil in the same directory."""
+    @classmethod
+    def _bezier_geometry (cls, airfoil: Airfoil) -> tuple[Geometry_Bezier | None, float | None]:
+        """
+        Bezier geometry of airfoil and its max deviation from airfoil.
+
+        If airfoil isn't Bezier, a .bez airfoil in the same directory is taken - either with the same name or
+        with the suffix '_bezier'. If there are both, the one closer to airfoil.
+        """
         if isinstance (airfoil.geo, Geometry_Bezier):
-            return airfoil.geo
+            return airfoil.geo, 0.0
+        if not airfoil.pathFileName_abs:
+            return None, None
 
-        path = Path (airfoil.pathFileName_abs) if airfoil.pathFileName_abs else None
-        if path is None or path.suffix.lower () != Airfoil.Extension:
-            return None
-        bez_path = path.with_suffix (Airfoil_Bezier.Extension)
-        if not bez_path.is_file ():
-            return None
+        best = None, None
+        for path in (Path (airfoil.pathFileName_abs).with_suffix (Airfoil_Bezier.Extension), cls.bezier_path (airfoil)):
+            geo = cls._load_bezier (path) if path.is_file () else None
+            if geo is not None:
+                deviation = cls._deviation_from_points (geo, np.column_stack ((airfoil.x, airfoil.y)))
+                if best[1] is None or deviation < best[1]:
+                    best = geo, deviation
+        return best
 
-        key = (str (bez_path), bez_path.stat ().st_mtime)                # reload if the .bez file changed
+
+    @staticmethod
+    def _load_bezier (path: Path) -> Geometry_Bezier | None:
+        """Geometry of a .bez file - cached until the file changes."""
+        key = (str (path), path.stat ().st_mtime)
         if key not in _bez_cache:
-            bez_airfoil = Airfoil.onFileType (str (bez_path))
-            bez_airfoil.load ()
-            _bez_cache[key] = bez_airfoil.geo if isinstance (bez_airfoil.geo, Geometry_Bezier) else None
-            logger.debug (f"Airfoil '{airfoil.name}': using Bezier control points of {bez_path.name}")
+            airfoil = Airfoil.onFileType (str (path))
+            airfoil.load ()
+            _bez_cache[key] = airfoil.geo if isinstance (airfoil.geo, Geometry_Bezier) else None
+            logger.debug (f"Bezier control points of {path.name} loaded")
         return _bez_cache[key]
+
+
+    @staticmethod
+    def _deviation_from_points (geo: Geometry_Bezier, points: np.ndarray) -> float:
+        """
+        Max deviation of the shape of geo from points (n, 2) of an airfoil.
+
+        A .dat airfoil often has no point at its real leading edge, so a match shifts and rotates it slightly
+        (up to 0.1 mm, 0.05°). This is no deviation of the shape - so points are aligned to geo first (least squares).
+        """
+        u       = (1.0 - np.cos (np.linspace (0.0, np.pi, 201))) / 2.0
+        up, lo  = (np.column_stack (side.curve.eval (u, update_cache=False)) for side in (geo.upper, geo.lower))
+        contour = np.vstack ((up[::-1], lo[1:]))
+        start   = contour[:-1]
+        seg     = np.diff (contour, axis=0)
+        normals = np.column_stack ((-seg[:, 1], seg[:, 0])) / np.linalg.norm (seg, axis=1)[:, None]
+
+        for _ in range (3):
+
+            # vector of each point to the closest position on the contour
+
+            to_point = points[:, None] - start
+            pos      = np.clip (np.einsum ("ijk,jk->ij", to_point, seg) / np.einsum ("jk,jk->j", seg, seg), 0.0, 1.0)
+            vectors  = to_point - pos[..., None] * seg
+            dist     = np.linalg.norm (vectors, axis=2)
+            i_seg    = dist.argmin (axis=1)
+            i_point  = np.arange (len (points))
+            deviation = float (dist[i_point, i_seg].max ())
+
+            # shift, rotate and scale the points to reduce the distance along the normals
+
+            n        = normals[i_seg]
+            x, y     = points.T
+            modes    = np.column_stack ((n[:, 0], n[:, 1], n[:, 1] * x - n[:, 0] * y, n[:, 0] * x + n[:, 1] * y))
+            distance = np.einsum ("ij,ij->i", vectors[i_point, i_seg], n)
+            dx, dy, rot, scale = np.linalg.lstsq (modes, -distance, rcond=None)[0]
+            points   = points + np.column_stack ((dx - rot * y + scale * x, dy + rot * x + scale * y))
+        return deviation
 
 
     # ----- properties -------------------------------------------------------

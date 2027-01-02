@@ -169,7 +169,64 @@ class StationPlacementTests (unittest.TestCase):
 
 
 class BezierBesideDatTests (unittest.TestCase):
-    """A .dat airfoil with a .bez airfoil of the same name in its directory is Bezier based (P1)."""
+    """A .dat airfoil with a .bez airfoil beside it - same name or with suffix '_bezier' - is Bezier based (P1)."""
+
+    BEZ_DIR = SOLID_DIR / "simple_strak_airfoils"
+
+
+    def _wing_with_dat (self, tmp: str) -> Wing:
+        """simple_strak with the .dat version of its root airfoil - there is no .bez airfoil beside it."""
+        shutil.copy     (SOLID_DIR / "simple_strak.pc2", tmp)
+        shutil.copytree (self.BEZ_DIR, Path (tmp) / "simple_strak_airfoils")
+        wing = Wing (str (Path (tmp) / "simple_strak.pc2"))
+        root = wing.planform.wingSections[0]
+        path = Path (root.airfoil.pathFileName_abs)
+        np.savetxt (path.with_suffix (".dat"), np.column_stack ((root.airfoil.x, root.airfoil.y)), header="JX-MT-100", comments="")
+        path.unlink ()
+        root.set_airfoil_by_file (str (path.with_suffix (".dat")))
+        return wing
+
+
+    def test_matched_airfoil (self):
+        """The .bez airfoil of a match is used - if it's outdated, it has to be matched again."""
+        with tempfile.TemporaryDirectory () as tmp:
+            wing  = self._wing_with_dat (tmp)
+            root  = wing.planform.wingSections[0].airfoil
+            solid = Wing_Solid (wing)
+            self.assertFalse (solid.pre_check ())
+            self.assertEqual ([m.text for m in solid.messages], ["not Bezier"])
+            self.assertEqual (solid.airfoils_to_match, [(root, 200.0)])
+
+            path = Airfoil_Solid.bezier_path (root)
+            self.assertEqual (path.name, "JX-MT-100_bezier.bez")
+            shutil.copy (self.BEZ_DIR / "JX-MT-100.bez", path)
+            self.assertTrue (solid.pre_check ())
+            self.assertEqual (solid.airfoils_to_match, [])
+            msg = next (m for m in solid.messages if m.code == "P1_BEZIER_DEV")
+            self.assertEqual ((msg.status, msg.text, msg.sections), (Status.OK, "Bezier ±0.00 mm", [0]))
+
+            path.unlink ()
+            shutil.copy (self.BEZ_DIR / "JX-MT-30.bez", path)                       # another airfoil
+            self.assertFalse (solid.pre_check ())
+            self.assertRegex (solid.messages[0].text, r"Bezier deviates \d\.\d mm")
+            self.assertEqual (len (solid.airfoils_to_match), 1)
+
+            shutil.copy (self.BEZ_DIR / "JX-MT-100.bez", path.with_name ("JX-MT-100.bez"))
+            self.assertLess (Airfoil_Solid.bezier_deviation (root), 1e-5)           # the closer one is taken
+
+
+    def test_deviation_ignores_alignment (self):
+        """A match moves and rotates the airfoil slightly to its real LE - the shape is the same."""
+        bez = Airfoil.onFileType (str (self.BEZ_DIR / "JX-MT-100.bez"))
+        bez.load ()
+        xy    = np.column_stack ((bez.x, bez.y))
+        angle = np.radians (0.05)
+        moved = xy @ np.array ([[np.cos (angle), np.sin (angle)], [-np.sin (angle), np.cos (angle)]]) + (0.0, 4e-4)
+        self.assertLess (Airfoil_Solid._deviation_from_points (bez.geo, moved), 2e-5)
+
+        bump = xy + np.column_stack ((0.0 * xy[:, 0], 1e-3 * np.exp (-((xy[:, 0] - 0.5) / 0.05)**2) * (np.arange (len (xy)) < len (xy) // 2)))
+        self.assertAlmostEqual (Airfoil_Solid._deviation_from_points (bez.geo, bump), 1e-3, delta=2e-4)
+
 
     def test_dat_uses_bez_beside (self):
         bez = Airfoil.onFileType (str (SOLID_DIR / "simple_trapez_airfoils" / "JX-MT-100.bez"))
@@ -543,13 +600,14 @@ class ChallengingWingTests (unittest.TestCase):
 
 
     def test_help_texts_are_short (self):
-        """Help has to fit into the view panel - about two lines of 40 characters."""
+        """Title and help have to fit into the view panel - a line is about 40 characters."""
         names = ("blended_body", "cambered", "thick_root")
         msgs  = [m for name in names for m in built_solid (name).messages] + built_solid ("thick_root", te_gap=None, smooth_strak=False).messages
         for m in msgs:
             if m.status in (Status.WARNING, Status.ERROR):
                 with self.subTest (m.code):
-                    self.assertTrue (20 < len (m.help) <= 110, m.help)
+                    self.assertTrue (10 < len (m.title) <= 38, m.title)
+                    self.assertTrue (10 < len (m.help)  <= 80, m.help)
 
 
     def test_span_parameter_with_straight_root (self):
@@ -652,7 +710,7 @@ class PreCheckAndBuildTests (unittest.TestCase):
                               [("P0_AIRFOIL_MISSING", Status.ERROR, [0]),
                                ("P1_NOT_BEZIER",      Status.ERROR, [1]),
                                ("P5_LE_CURVATURE",    Status.ERROR, [2])])
-            self.assertTrue (all (m.help for m in solid.messages))
+            self.assertTrue (all (m.title and m.help for m in solid.messages))
 
             # a newly assigned airfoil clears the flag
             root = wing.planform.wingSections[0]

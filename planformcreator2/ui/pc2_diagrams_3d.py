@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import gc
+import html
 import itertools
 import logging
 import math
+from collections.abc import Callable
 from typing import TYPE_CHECKING, override
 
 import numpy as np
@@ -14,14 +16,17 @@ from PyQt6.QtWidgets import QApplication, QFileDialog, QGraphicsItem, QGridLayou
 
 from airfoileditor.base.artist          import Artist, Text_Button
 from airfoileditor.base.diagram         import Diagram, Diagram_Item
-from airfoileditor.base.panels          import Container_Panel, Edit_Panel
+from airfoileditor.base.panels          import Container_Panel, Edit_Panel, MessageBox
 from airfoileditor.base.widgets         import (Button, CheckBox, Field, FieldF, Icon, Label, SpaceR, ToolButton,
                                                 button_style, size, style)
+from airfoileditor.model.geometry       import GeometryException
+from airfoileditor.ui.match_dialogs     import Match_Bezier_Dialog
 
 from ..app_model import App_Model
 from ..model.VLM_wing import VLM_Wing
 from ..model.wing_exports import Exporter_STEP
-from ..model.wing_solid import Solid_Message, Status
+from ..model.wing_solid import BEZIER_DEV_WARN, Solid_Message, Status
+from ..model.wing_solid_geometry import Airfoil_Solid
 from .pc2_artists import Planform_Artist, Solid_Messages_Artist, Solid_Quality_Artist
 from .pc2_artists_3d import (
     GL,
@@ -893,14 +898,20 @@ class Item_Wing_Solid_3d(Diagram_Item_3D):
     """
     3D item showing the smooth solid of a Wing_Solid once it is built - data object is a
     callable returning the current Wing_Solid. Empty until the solid is generated.
+    Shows the right half or the full wing with fuselage gap - as it will be exported.
     """
 
     name = "Solid Wing"
 
 
-    def __init__(self, *args, **kwargs):
-
-        self._fitted_solid = None                       # solid the camera was fitted to
+    def __init__(self, *args, exporter_fn: Callable[[], Exporter_STEP], **kwargs):
+        """
+        Args:
+            exporter_fn: returns the Exporter_STEP with the settings of the full wing
+        """
+        self._exporter_fn  = exporter_fn
+        self._fitted       = (None, None)               # solid the camera was fitted to and if it was the full wing
+        self._shown_halves = None                       # settings of the full wing currently shown
         super().__init__(*args, **kwargs)
 
         self.setContentsMargins(20, 50, 20, 20)           # title and subtitle above and buttons below the GL view
@@ -927,7 +938,7 @@ class Item_Wing_Solid_3d(Diagram_Item_3D):
 
 
     def setup_artists(self) -> None:
-        self._solid_artist = Wing_Solid_Artist_3d(self, lambda: self.built_solid)
+        self._solid_artist = Wing_Solid_Artist_3d(self, lambda: self.built_solid, exporter_fn=self._exporter_fn)
         self._add_artist(self._solid_artist)
 
 
@@ -942,15 +953,48 @@ class Item_Wing_Solid_3d(Diagram_Item_3D):
         self._solid_artist.set_show_zebra(value)
 
 
+    @property
+    def _halves(self) -> tuple[bool, float]:
+        """Settings of the full wing: both halves, fuselage width [mm]."""
+        exporter = self._exporter_fn()
+        return exporter.full_wing, exporter.fuselage_width
+
+
+    def refresh_halves(self) -> None:
+        """Refresh if the settings of the full wing changed."""
+        if self._halves != self._shown_halves:
+            self.refresh()
+
+
+    @override
+    def refresh_artists(self) -> None:
+        """Refresh artists with the current settings of the full wing."""
+        super().refresh_artists()
+        self._shown_halves = self._halves
+
+
+    @override
+    def setup_viewRange(self, *args, **kwargs) -> None:
+        """Fit the camera - and remember what it was fitted to."""
+        super().setup_viewRange(*args, **kwargs)
+        if self.data_bounds is not None:
+            self._fitted = (self.built_solid, self._halves[0])
+
+
     @override
     def refresh(self) -> None:
-        """Refresh - fit the camera to a newly built solid."""
+        """Refresh - fit the camera to a newly built solid or if switched between half and full wing."""
         super().refresh()
 
         solid = self.built_solid
-        if solid is not None and solid is not self._fitted_solid and self.data_bounds is not None:
-            self._fitted_solid = solid
+        if solid is None or self.data_bounds is None:
+            return
+
+        fitted_solid, fitted_full = self._fitted
+        if solid is not fitted_solid:
             self.setup_viewRange()
+        elif self._halves[0] != fitted_full:
+            self.fit_view()                             # keep the viewing angle of the user
 
 
     def plot_title(self, **kwargs) -> None:
@@ -959,7 +1003,9 @@ class Item_Wing_Solid_3d(Diagram_Item_3D):
         solid = self.built_solid
         if solid is not None and self.data_bounds is not None:
             x, y, z  = self.data_bounds[1] - self.data_bounds[0]
-            subtitle = (f"Half wing {y:.0f} x {x:.0f} x {z:.1f} mm - volume {solid.volume / 1000:.1f} cm³")
+            is_full  = self._halves[0]
+            volume   = solid.volume * (2 if is_full else 1) / 1000
+            subtitle = f"{'Full' if is_full else 'Half'} wing {y:.0f} x {x:.0f} x {z:.1f} mm - volume {volume:.1f} cm³"
         else:
             subtitle = "Not generated yet"
 
@@ -1109,13 +1155,15 @@ class Diagram_Step (Diagram):
     VIEW_PANEL_WIDTH = 300
     HELP_WIDTH       = 235                                      # width of the help text in a panel
 
+    MATCH_LIMIT_MAX  = 0.001                                    # max deviation of a Bezier airfoil being saved automatically
+
     INTRO            = ("Creates a high fidelity solid of your wing for CAD and molds. "
                         "It needs Bezier based airfoils, as only these are smooth and exact. "
                         "<a href='more'>More...</a>")
     INTRO_MORE       = ("The solid is the outer shape of the wing - one smooth body from root to tip, as designed in PC2.\n"
                         "Spars, servo bays or mold halves are added in your CAD program.\n\n"
                         "Not suited are wings with distinct corners in the outline or a dihedral changing along the span.\n"
-                        "Airfoils which are not Bezier based can be converted in AirfoilEditor.\n\n"
+                        "If airfoils are not Bezier based, the Pre-Check helps to create them - the original airfoils are kept.\n\n"
                         "If curvature or zebra stripes look rough in your CAD program, choose a finer display there\n"
                         "(e.g. Fusion: 'High Quality') - the exported surface itself is always smooth.")
 
@@ -1185,7 +1233,7 @@ class Diagram_Step (Diagram):
 
         if Diagram_Item_3D.check_ready():
             try:
-                self._item_solid = Item_Wing_Solid_3d (self, lambda: self.solid, show=False)
+                self._item_solid = Item_Wing_Solid_3d (self, lambda: self.solid, exporter_fn=lambda: self.exporter_step, show=False)
                 self._add_item (self._item_solid, 1, 0, rowStretch=4)
             except RuntimeError as error:
                 logger.warning (f"Solid preview unavailable: {error}")
@@ -1284,10 +1332,17 @@ class Diagram_Step (Diagram):
 
         if self._panel_pre_check is None:
 
+            result = self._create_result_widget (text     = self._pre_check_text,
+                                                 show     = lambda: self.solid.is_pre_checked,
+                                                 messages = lambda: self.solid.pre_check_messages)
+            Button (result.layout (),2,1, text="Create Bezier airfoils", width=150, set=self.create_bezier_airfoils,
+                    button_style=button_style.PRIMARY,
+                    hide=lambda: not self.solid.airfoils_to_match,
+                    toolTip="Match the airfoils which are not Bezier based with Bezier curves.\n"
+                            "A new airfoil with the suffix '_bezier' is saved beside the original airfoil,\n"
+                            "which is still used for everything but the solid.")
             l = QGridLayout()
-            l.addWidget (self._create_result_widget (text     = self._pre_check_text,
-                                                     show     = lambda: self.solid.is_pre_checked,
-                                                     messages = lambda: self.solid.pre_check_messages), 1, 0)
+            l.addWidget (result, 1, 0)
 
             self._panel_pre_check = Edit_Panel (title="Pre-Check", layout=l, auto_height=True,
                                                 switchable=True, 
@@ -1438,7 +1493,7 @@ class Diagram_Step (Diagram):
         widget with the result of a stage (Pre-Check or Generate) - used in its panel
 
             - a row with the icon of the worst message and 'text' - hints as tooltip
-            - if there are errors or warnings, what to do. What it is and where is shown in the diagram
+            - if there are errors or warnings, what to do. Where it is, is shown in the diagram
 
         Args:
             text:     callable returning the text of the result row
@@ -1474,12 +1529,31 @@ class Diagram_Step (Diagram):
 
 
     @staticmethod
-    def _help_text (messages : list[Solid_Message]) -> str:
-        """ what to do - of the errors or, if there are none, of the warnings. Equal problems only once """
+    def _problems (messages : list[Solid_Message]) -> list[tuple[str, str]]:
+        """ title and help of the errors or, if there are none, of the warnings. Equal problems only once """
         worst = Solid_Message.worst_status (messages)
         if worst not in (Status.ERROR, Status.WARNING):
-            return ""
-        return "\n".join (dict.fromkeys (m.help for m in messages if m.status == worst))
+            return []
+        return list (dict.fromkeys ((m.title, m.help) for m in messages if m.status == worst))
+
+
+    def _result_text (self, messages : list[Solid_Message], ok_text : str) -> str:
+        """ header of a result - the problem itself, the number of problems if there are more, else ok_text """
+        problems = self._problems (messages)
+        if not problems:
+            return ok_text
+        if len (problems) == 1:
+            return problems[0][0]
+        is_error = Solid_Message.worst_status (messages) == Status.ERROR
+        return f"{len (problems)} problems found" if is_error else f"Passed with {len (problems)} warnings"
+
+
+    def _help_text (self, messages : list[Solid_Message]) -> str:
+        """ what to do - with the title if there is more than one problem, as it's not in the header then """
+        problems = self._problems (messages)
+        if len (problems) == 1:
+            return problems[0][1]
+        return "\n".join (f"{title}. {todo}" for title, todo in problems)
 
 
     @staticmethod
@@ -1488,36 +1562,24 @@ class Diagram_Step (Diagram):
         return "\n".join (dict.fromkeys (m.help for m in messages if m.status == Status.INFO)) or None
 
 
-    @staticmethod
-    def _warnings_text (messages : list[Solid_Message]) -> str:
-        """ result text if there are warnings - else empty """
-        n_warnings = sum (m.status == Status.WARNING for m in messages)
-        return f"Passed with {n_warnings} {'warning' if n_warnings == 1 else 'warnings'}" if n_warnings else ""
-
-
     def _pre_check_text (self) -> str:
         """ result of the Pre-Check """
-        if not self.solid.is_pre_check_ok:
-            return "Solid can't be generated"
-        return self._warnings_text (self.solid.pre_check_messages) or "All checks passed"
+        return self._result_text (self.solid.pre_check_messages, "All checks passed")
 
 
     def _generate_text (self) -> str:
         """ result of Generate - structure of the B-rep as it goes to CAD. Empty if not generated yet """
         if self.is_running:
             return "Generating ..."
-        if not self.solid.is_built:
-            return "Generation failed" if self.solid.build_messages else ""
-        return f"Solid with {len (self.solid.brep.faces)} faces, {self.solid.fit.n_knots} span knots"
+        if not self.solid.is_built and not self.solid.build_messages:
+            return ""
+        ok_text = f"Solid with {len (self.solid.brep.faces)} faces, {self.solid.fit.n_knots} span knots" if self.solid.is_built else ""
+        return self._result_text (self.solid.build_messages, ok_text)
 
 
     def _quality_text (self) -> str:
         """ result of the quality assessment """
-        if self.solid.quality is None:
-            return "Quality couldn't be assessed"
-        if not self.solid.is_exportable:
-            return "Solid can't be exported"
-        return self._warnings_text (self.solid.quality_messages) or "Solid matches your design"
+        return self._result_text (self.solid.quality_messages, "Solid matches your design")
 
 
     def _quality_values_text (self) -> str:
@@ -1541,6 +1603,34 @@ class Diagram_Step (Diagram):
         self.solid.pre_check ()
         self.refresh_all ()
         self._switch_panels_pre_checked ()
+
+
+    def create_bezier_airfoils (self):
+        """ 
+        create the missing Bezier airfoils with the match dialog of AirfoilEditor - one after the other 
+
+        A good match is saved automatically, so the user has to decide only on the others. Cancel ends it.
+        """
+
+        airfoils = self.solid.airfoils_to_match
+
+        for i, (airfoil, chord) in enumerate (airfoils):
+            path = Airfoil_Solid.bezier_path (airfoil)
+            try:
+                airfoil_bezier, _ = Match_Bezier_Dialog.match_airfoil (
+                                        self.window (), airfoil, path,
+                                        chord_mm = chord,
+                                        auto     = not path.is_file (),         # else dialog asks to overwrite
+                                        limit    = min (BEZIER_DEV_WARN / chord, self.MATCH_LIMIT_MAX),
+                                        title    = f"Airfoil {i+1} of {len (airfoils)}")
+            except (ValueError, GeometryException) as error:
+                logger.error (f"{airfoil} can't be matched: {error}")
+                MessageBox.error (self, "Create Bezier airfoils", f"<b>{airfoil.name}</b> can't be matched.<br><br>{html.escape (str (error))}")
+                continue
+            if airfoil_bezier is None:
+                break
+
+        self.run_pre_check ()
 
 
     def _switch_panels_pre_checked (self):
@@ -1623,6 +1713,8 @@ class Diagram_Step (Diagram):
             self.run_pre_check ()                       # at once - no refresh with an unchecked solid
         else:
             self._refresh_panels ()
+            if self._item_solid is not None:
+                self._item_solid.refresh_halves ()      # full wing or fuselage gap could have changed
 
 
     # ----- export -----------------------------------------------------------

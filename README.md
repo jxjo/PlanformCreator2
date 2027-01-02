@@ -196,7 +196,7 @@ Export wing-section geometry as CSV.
 
 Export the finished wing as a solid for CAD, for example to build molds. PC2 focuses on **high fidelity**: the solid is the wing you designed, as one smooth, closed body from root to tip. The airfoils at the wing sections are exact, in between the solid typically follows the design within a few hundredths of a millimeter.
 
-* **Bezier based airfoils are required.** A Bezier curve describes an airfoil exactly and can be written to the STEP file as it is, while an airfoil defined by points would first have to be approximated. Airfoils can be converted to Bezier in [AirfoilEditor](https://github.com/jxjo/AirfoilEditor).
+* **Bezier based airfoils are required.** A Bezier curve describes an airfoil exactly and can be written to the STEP file as it is, while an airfoil defined by points would first have to be approximated. If an airfoil isn't Bezier based, *Create Bezier airfoils* in the Pre-Check matches it with Bezier curves. The result is saved as `<name>_bezier.bez` beside the original airfoil and only used for the solid.
 * The trailing edge gets a constant thickness in millimeters up to the tip.
 * *Smooth strak* rounds the small kinks where the airfoil blending changes at a wing section.
 

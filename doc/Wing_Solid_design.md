@@ -27,14 +27,14 @@ PC2 knows the exact geometry between the sections, so it builds the surfaces its
 to the design of PC2.
 
 - **Bézier based airfoils are a precondition** (P1), not a limitation to be removed: a Bézier is exact geometry in the STEP file.
-  An airfoil given by points would have to be approximated first – the best place for this is AirfoilEditor.
+  An airfoil given by points has to be approximated first – this is done by the match dialog of AirfoilEditor (§8.4).
 - The user sees the effect of a change of airfoils or planform at once, with the deviation from the design.
 
 **Not in scope:**
 
 | Topic | Instead |
 |---|---|
-| Airfoils given by points (`.dat`) | convert to Bézier in AirfoilEditor |
+| Airfoils given by points (`.dat`) | match with Bézier by the dialog of AirfoilEditor (§8.4) |
 | Splitting the surface at corners of the outline or at dihedral kinks | dihedral kinks are an ERROR (P2), rounded corners are reported, no export above 0.5 mm deviation (`STRAK_DEV`) |
 | Spars, joiners, servo bays, mold halves, foam or printed wings | CAD or a dedicated building tool like WingMaker, which reads `.pc2` files |
 | Rounded tip, hinge line, further views | CAD |
@@ -62,13 +62,19 @@ PC2 will refer to such a tool as soon as it is published.
 | ID | Precondition | Status if violated |
 |---|---|---|
 | P0 | All airfoil files of the `.pc2` file were found – PC2 silently replaces a missing file by an example airfoil (root, tip) or a strak airfoil (`WingSection.airfoil_file_missing`) | ERROR |
-| P1 | All section airfoils (excluding panel helper sections) are **Bézier** based – a `.dat` airfoil counts if a `.bez` airfoil with the same name is in its directory | ERROR |
+| P1 | All section airfoils (excluding panel helper sections) are **Bézier** based – another airfoil counts if there is a `.bez` airfoil in its directory with the same name or with the suffix `_bezier`, which deviates at most `BEZIER_DEV_MAX` (0.5 mm) | ERROR |
 | P2 | **No dihedral kink** (constant dihedral is fine, §7.1) – the solid is one smooth body | ERROR |
 | P5 | Section airfoils are G2 at the LE: `|κ_le_upper − κ_le_lower| ≤ LE_CURV_TOL` (2.0) | ERROR |
 
 (P3 was dropped with the constant TE gap, §6.2. P4 – same number of control points – was dropped as well: different
 counts are normal and degree elevation is exact.) All airfoils are checked, so the user sees all problems at once.
 How a violation is shown: §8.1.2.
+
+**`.bez` beside the original (P1):** if there are both names, the closer one is taken. The deviation of the shape is measured in mm at
+the chord of the section, so an outdated `.bez` is detected, e.g. after the original was replaced by a new version. A `.dat` often has
+no point at its real LE – a match then shifts and rotates the airfoil slightly (JX-GS2_100_v3: 0.08 mm, 0.02°). This is no deviation
+of the shape, so it's removed by a least squares alignment. The quality (§8.1.3) compares with the strak of the Bézier airfoils –
+the deviation of a match is not included there, it's shown by the pre-check.
 
 ---
 
@@ -316,21 +322,22 @@ only needs the two stages.
 
 ```
 Solid_Message    status (OK | INFO | WARNING | ERROR), code (stable, for tests and log),
-                 text (what is it – short), help (what can I do),
+                 text (what is it here – short), title (what is the problem), help (what can I do),
                  sections (affected section indices) or span_range (s_from, s_to) [mm] | None
 ```
 
-The two texts go to different places, so nothing is shown twice (§8.4):
+The texts go to different places, so nothing is shown twice (§8.4):
 - **Diagram – what is it and where:** `text` at the section or span position.
-- **Panel – can I go on, if not what can I do:** `help` of the errors, else of the warnings – one short sentence, as the
-  height of the panel is limited. Equal problems have an equal `help` and appear only once. `help` of an INFO is a tooltip.
+- **Panel – can I go on, if not what can I do:** `title` as header and `help` of the errors, else of the warnings – short, as the
+  height of the panel is limited. Equal problems have equal texts and appear only once. `help` of an INFO is a tooltip.
 
 `OK` is positive feedback, e.g. "tip chord 8.0 mm" in green. Key figures (e.g. the LE radius) are no messages.
 
 | Code | Stage | Status | Located by |
 |---|---|---|---|
 | `P0_AIRFOIL_MISSING` | pre-check | ERROR | sections |
-| `P1_NOT_BEZIER` | pre-check | ERROR | sections |
+| `P1_NOT_BEZIER` | pre-check | ERROR – no Bézier or `.bez` deviates > `BEZIER_DEV_MAX` (0.5 mm) | sections |
+| `P1_BEZIER_DEV` | pre-check | OK, WARNING > `BEZIER_DEV_WARN` (0.1 mm) – deviation of the `.bez` beside the original | sections |
 | `P2_DIHEDRAL_KINK` | pre-check | ERROR | span position |
 | `P5_LE_CURVATURE` | pre-check | ERROR | sections |
 | `STRAK_KINK` | pre-check | INFO > 0.5°, WARNING > 2° | sections |
@@ -392,7 +399,7 @@ Used for every airfoil of the solid (masters, elevated, blended, with gap) inste
 
 ```
 Airfoil_Solid
-    from_airfoil (airfoil)                → master; .bez beside a .dat is loaded (P1)
+    from_airfoil (airfoil)                → master; .bez beside the original is loaded (P1)
     elevated (n_upper, n_lower)           → new instance (exact)
     blend (a, b, t)                       → new instance (class method)
     te_gap_weights (x_blend)              → (w_upper, w_lower)
@@ -430,7 +437,7 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
 
 | Panel (switches) | Content | Runs |
 |---|---|---|
-| **Pre-Check** (planform) | result of `pre_check()`, ~0.3 s | when shown and after a parameter of the solid changed |
+| **Pre-Check** (planform) | result of `pre_check()`, ~0.3 s; *Create Bezier airfoils* if needed | when shown and after a parameter of the solid changed |
 | **Solid Wing** (3D solid) | `te_gap`, `x_blend`, `flat` (only with dihedral), `smooth_strak`, *Generate*, result of `build()`, ~2 s | button *Generate* |
 | **Quality** (views on request) | result, max. deviation, LE radius, parting line; checkboxes *Zebra stripes* and *Deviation from design* | with *Generate* |
 | **Export** | file name, directory, `full_wing`, `fuselage` | – |
@@ -440,13 +447,18 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
   (`INTRO`), its link *More...* shows the scope as popup. Panels open when they are needed: *Solid Wing* after the Pre-Check, *Quality* and *Export* after
   *Generate*.
 - **Enter key:** *Generate* until there is a solid, then *Export*. Opened again, the dialog shows a solid still being valid.
-- **Result of a stage:** one row with the icon of the worst message and a short text ("All checks passed", "Passed with 1
-  warning", "Solid can't be generated", "Solid with 5 faces, 15 span knots"). Below it what to do (`help`).
+- **Result of a stage:** one row with the icon of the worst message and a header – the problem itself ("Not all airfoils are Bezier
+  based"), as the icon already tells if it goes on. With several problems their number ("2 problems found", "Passed with 2
+  warnings"), without "All checks passed" or "Solid with 5 faces, 15 span knots". Below it what to do (`help`).
 - **No panel for messages and nothing twice:** what and where is shown in the planform, what to do in the panel (§8.1.2). The UI
   doesn't know individual codes, so a new check needs no UI change.
+- **Create Bezier airfoils** – shown if P1 is violated (`Wing_Solid.airfoils_to_match`). Opens AE's `Match_Bezier_Dialog` for each
+  airfoil with its largest chord. A match up to 0.1 mm (at most 0.1 % chord) is saved automatically, else the user decides. Cancel
+  ends it, the Pre-Check is repeated. Saved as `<name>_bezier.bez` beside the original, which remains the airfoil of the wing. An
+  existing file is never overwritten without asking. Typically 2–15 s per airfoil.
 - **Parameter change:** `te_gap`, `x_blend`, `smooth_strak` or `flat` gives a new `Wing_Solid` – the 3D solid disappears, Export is
   disabled and the Pre-Check runs at once, without showing progress. The tip chord hint depends on `te_gap`. `full_wing` and
-  `fuselage` only affect writing.
+  `fuselage` only affect the 3D view and writing.
 - **Generate** runs synchronously with a wait cursor and a "Generating ..." row. Afterwards the planform is switched off – but not
   after an error, as it shows the location, and not without OpenGL.
 - **Export** is enabled if `is_exportable`; warnings are allowed.
@@ -457,10 +469,12 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
   range are a line or band with a label below.
 - **3D solid** – `Item_Wing_Solid_3d` shows `Wing_Solid.mesh()` (R8), with a *Tip* view from behind. Without OpenGL
   (`Diagram_Item_3D.check_ready()` False) the item is missing, export still works.
+  Shows what will be exported: the right half or – with `full_wing` – both halves, moved apart by the fuselage width. Switching keeps
+  the viewing angle. TE face, root and tip cap are colored, also with zebra stripes. Title with dimensions and volume of the half or full wing. Quality is always that of a half.
   **Zebra stripes:** reflections of parallel light strips at infinite distance, calculated per pixel in a shader
   (`SHADER_ZEBRA`). The strips are diagonal, so they show changes along the chord and the span. The normals are the exact
   ones of the surface (`BSpline_Surface.normals()`), so there are none of the viewer effects of §9.3. Strips finer than a pixel
-  are gray (LE). A jump of the stripes is an edge, a kink a jump of the curvature, waves are ripples.
+  fade into a shaded surface (LE), so a nose too small for strips looks round. A jump of the stripes is an edge, a kink a jump of the curvature, waves are ripples.
 
 - **Deviation** – `Item_Solid_Deviation` with `Solid_Quality_Artist`: deviation of upper and lower side along the span, the range
   being fine in green, sections and messages. A smaller **child item** below the 3D solid, only shown on request by a checkbox in

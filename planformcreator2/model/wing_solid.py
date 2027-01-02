@@ -49,6 +49,7 @@ from .wing_solid_geometry           import (Airfoil_Solid, Kink_Rounding, Statio
                                             normal_distance, shell_mesh, mesh_volume)
 
 if TYPE_CHECKING:
+    from airfoileditor.model.airfoil    import Airfoil
     from .wing                          import Wing
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,8 @@ KINK_ANGLE_WARN  = 2.0                          # ... - warning [°]
 KINK_DS          = 2.0                          # span step for the one-sided slopes at a section [mm]
 SMOOTH_R         = 100.0                        # smooth strak - width over which a kink is rounded on each side [mm] ...
 SMOOTH_R_FRAC    = 0.5                          # ... at most this fraction of the adjacent section interval
+BEZIER_DEV_WARN  = 0.1                          # deviation of a .bez airfoil from its original [mm] - up to this it's fine (P1)
+BEZIER_DEV_MAX   = 0.5                          # ... above it isn't the same airfoil anymore
 STRAK_DEV_WARN   = 0.1                          # deviation of the solid from PC2's strak [mm] - up to this it's fine
 STRAK_DEV_MAX    = 0.5                          # ... above it's no high fidelity solid anymore - no export
 LE_G1_ANGLE_WARN = 0.1                          # LE tangent kink upper / lower of the fitted surfaces [°]
@@ -104,13 +107,16 @@ class Status (Enum):
 class Solid_Message:
     """
     Message of the pre-check or the build (see design §8.1.2) - split by what the user wants to know:
-        text - what is it? Short, as it is shown at its location in the diagram
-        help - what can I do? Independent of the location - so equal for equal problems
+        text  - what is it here? Short, as it is shown at its location in the diagram
+        title - what is the problem? Header in the view panel
+        help  - what can I do?
+    title and help are independent of the location - so equal for equal problems
     """
 
     status     : Status                                     # OK: positive feedback
     code       : str
     text       : str
+    title      : str                        = ""
     help       : str                        = ""
     sections   : list[int]                  = field (default_factory=list)      # located at wing sections ...
     span_range : tuple[float, float] | None = None                              # ... or at a span position / range [mm]
@@ -263,6 +269,7 @@ class Wing_Solid:
         # results of the pre-check
 
         self._sections          : Solid_Sections | None = None
+        self.airfoils_to_match  : list[tuple[Airfoil, float]] = []       # not Bezier - with their largest chord [mm]
         self.tip_zone           : Tip_Zone              = Tip_Zone (self.span, self.span)
         self.kink_max           : float                 = 0.0    # max spanwise surface angle change at a section [°]
 
@@ -428,13 +435,13 @@ class Wing_Solid:
                 if DEV_MODE:
                     raise
                 logger.exception (f"{self} {method.__name__} failed")
-                msgs.append (Solid_Message (Status.ERROR, "EXCEPTION", "internal error", help=f"Internal error - {type (exc).__name__}: {exc}"))
+                msgs.append (Solid_Message (Status.ERROR, "EXCEPTION", "internal error", title="Internal error", help=f"{type (exc).__name__}: {exc}"))
             logger.debug (f"{self} {method.__name__} {time.perf_counter () - t0:.3f}s")
 
             if Solid_Message.worst_status (msgs) == Status.ERROR:
                 for m in msgs:
                     if m.status == Status.ERROR:
-                        logger.error (f"{m} - {m.help}")
+                        logger.error (f"{m} - {m.title}. {m.help}")
                 return False
         return True
 
@@ -499,6 +506,7 @@ class Wing_Solid:
     def _check_preconditions (self, msgs: list[Solid_Message]):
         """P0 airfoil files found, P1 Bezier, P2 no dihedral kink, P5 LE curvature (design §3)."""
         sections = self.planform.wingSections
+        to_match = {}                                                   # airfoil file -> airfoil, largest chord
 
         # the airfoil of each section - PC2 replaces a missing one silently by an example or strak airfoil (P0)
 
@@ -507,20 +515,46 @@ class Wing_Solid:
                 continue
             if sec.airfoil_file_missing:
                 msgs.append (Solid_Message (Status.ERROR, "P0_AIRFOIL_MISSING", "file not found",
-                                            help="Airfoil file is missing - restore it or assign another airfoil.",
+                                            title="Airfoil file is missing",
+                                            help="Restore it or assign another airfoil.",
                                             sections=[i]))
-            elif not sec.defines_airfoil:
                 continue
-            elif not Airfoil_Solid.is_bezier_based (sec.airfoil):
-                msgs.append (Solid_Message (Status.ERROR, "P1_NOT_BEZIER", "not Bezier",
-                                            help="Airfoils must be Bezier based - convert them in AirfoilEditor.",
-                                            sections=[i]))
+            if not sec.defines_airfoil:
+                continue
+
+            # Bezier - or a .bez airfoil close to the original beside it
+
+            deviation = Airfoil_Solid.bezier_deviation (sec.airfoil)
+            dev_mm    = deviation * sec.c if deviation is not None else None
+
+            if dev_mm is None or dev_mm > BEZIER_DEV_MAX:
+                if dev_mm is None:
+                    text  = "not Bezier"
+                    title = "Not all airfoils are Bezier based"
+                    todo  = "Create matching Bezier airfoils - the original airfoils are kept."
+                else:
+                    text  = f"Bezier deviates {dev_mm:.1f} mm"
+                    title = "Bezier airfoil doesn't fit anymore"
+                    todo  = "It deviates too much from the original airfoil - create it again."
+                msgs.append (Solid_Message (Status.ERROR, "P1_NOT_BEZIER", text, title=title, help=todo, sections=[i]))
+
+                path  = sec.airfoil.pathFileName_abs
+                chord = max (sec.c, to_match[path][1]) if path in to_match else sec.c
+                to_match[path] = (sec.airfoil, float (chord))
             else:
+                if dev_mm > 0.0:
+                    is_ok = dev_mm <= BEZIER_DEV_WARN
+                    msgs.append (Solid_Message (Status.OK if is_ok else Status.WARNING, "P1_BEZIER_DEV", f"Bezier ±{dev_mm:.2f} mm",
+                                                title="Bezier airfoil deviates from original",
+                                                help="Improve it in AirfoilEditor.",
+                                                sections=[i]))
                 k_up, k_lo = Airfoil_Solid.from_airfoil (sec.airfoil).le_curvature
                 if abs (k_up - k_lo) > LE_CURV_TOL:
                     msgs.append (Solid_Message (Status.ERROR, "P5_LE_CURVATURE", f"LE curvature {k_up:.0f} / {k_lo:.0f}",
-                                                help="LE curvature of upper and lower side must match - adjust it in AirfoilEditor.",
+                                                title="LE curvature doesn't match",
+                                                help="It must be equal on upper and lower side - adjust it in AirfoilEditor.",
                                                 sections=[i]))
+        self.airfoils_to_match = list (to_match.values ())
 
         # dihedral kink - the root is the bisector to the left half
 
@@ -528,7 +562,8 @@ class Wing_Solid:
         for inner, sec in zip (defining[:-1], defining[1:]):
             if abs (sec.dihedral - inner.dihedral) > 1e-6:
                 msgs.append (Solid_Message (Status.ERROR, "P2_DIHEDRAL_KINK", f"dihedral {inner.dihedral:g}° / {sec.dihedral:g}°",
-                                            help="Dihedral must be constant along the span.",
+                                            title="Dihedral changes along the span",
+                                            help="It must be constant, as the solid is one smooth body.",
                                             span_range=(sec.x, sec.x)))
 
 
@@ -628,7 +663,8 @@ class Wing_Solid:
                 status = Status.WARNING if angle > KINK_ANGLE_WARN else Status.INFO
                 index  = [j for j, sec in enumerate (wing_sections) if abs (sec.x - x[i]) < EPSILON]
                 msgs.append (Solid_Message (status, "STRAK_KINK", f"kink {angle:.1f}°",
-                                            help=f"Kink at a wing section - use a longer transition{self._or_smooth}.",
+                                            title="Kink at a wing section",
+                                            help=f"Use a longer transition{self._or_smooth}.",
                                             sections=index))
         self.kink_max = angle_max
 
@@ -687,7 +723,8 @@ class Wing_Solid:
         for p, a in zip (placements, airfoils):
             if a.sides_cross ():
                 msgs.append (Solid_Message (Status.ERROR, "SIDES_CROSS", "sides cross",
-                                            help="Upper and lower side cross - check the airfoils there.",
+                                            title="Upper and lower side cross",
+                                            help="Check the airfoils at this position.",
                                             span_range=(p.s, p.s)))
                 break
 
@@ -756,7 +793,8 @@ class Wing_Solid:
 
         if self.fit.max_fold > TIP_FOLD_TOL:
             msgs.append (Solid_Message (Status.WARNING, "TIP_FOLD", f"fold {self.fit.max_fold:.4f} mm",
-                                        help="Small fold at the tip - try a larger tip chord.",
+                                        title="Small fold at the tip",
+                                        help="Try a larger tip chord.",
                                         span_range=(self.tip_zone.s_zone, self.span)))
         logger.debug (f"Span fit: {self.fit.n_knots} interior knots, max deviation {self.fit.max_dev:.4f} mm")
 
@@ -768,7 +806,7 @@ class Wing_Solid:
         """B-rep - 5 faces."""
         self._brep = Brep (self.fit.upper, self.fit.lower)
         for problem in self.brep.check ():
-            msgs.append (Solid_Message (Status.ERROR, "TOPOLOGY", "invalid solid", help=f"Internal error - {problem}"))
+            msgs.append (Solid_Message (Status.ERROR, "TOPOLOGY", "invalid solid", title="Internal error", help=f"{problem}"))
 
 
     # ----- build: quality ----------------------------------------------------
@@ -816,21 +854,23 @@ class Wing_Solid:
         dev, where = self.quality.dev_max, (self.quality.dev_max_at, self.quality.dev_max_at)
         or_linear  = " or switch off 'Smooth strak'" if self.fit.max_dev < dev / 2 else ""      # caused by smooth strak
         if dev > STRAK_DEV_MAX:
-            status, todo = Status.ERROR,   f"Deviation is too large for export - avoid corners and abrupt changes{or_linear}."
+            status, title, todo = Status.ERROR,   "Deviation is too large for export", f"Avoid corners and abrupt changes{or_linear}."
         elif dev > STRAK_DEV_WARN:
-            status, todo = Status.WARNING, f"Abrupt change is rounded - use a longer transition{or_linear}."
+            status, title, todo = Status.WARNING, "Abrupt change is rounded", f"Use a longer transition{or_linear}."
         else:
-            status, todo = Status.OK,      ""
-        msgs.append (Solid_Message (status, "STRAK_DEV", f"deviation {dev:.2f} mm", help=todo, span_range=where))
+            status, title, todo = Status.OK,      "", ""
+        msgs.append (Solid_Message (status, "STRAK_DEV", f"deviation {dev:.2f} mm", title=title, help=todo, span_range=where))
 
         if g1_max > LE_G1_ANGLE_WARN:
             msgs.append (Solid_Message (Status.WARNING, "LE_G1", f"LE kink {g1_max:.2f}°",
-                                        help="Kink at the LE - check the airfoils there.",
+                                        title="Kink at the leading edge",
+                                        help="Check the airfoils at this position.",
                                         span_range=(g1_at, g1_at)))
 
         if g2_max > LE_CURV_REL_WARN:
             msgs.append (Solid_Message (Status.WARNING, "LE_G2", f"LE curvature jump {g2_max:.0%}",
-                                        help="Uneven LE curvature - use more similar airfoils.",
+                                        title="Uneven LE curvature",
+                                        help="Use more similar airfoils.",
                                         span_range=(g2_at, g2_at)))
 
         self.le_g1_max = g1_max
