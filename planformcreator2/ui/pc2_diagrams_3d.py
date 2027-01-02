@@ -1157,7 +1157,7 @@ class Diagram_Step (Diagram):
 
     MATCH_LIMIT_MAX  = 0.001                                    # max deviation of a Bezier airfoil being saved automatically
 
-    INTRO            = ("Creates a high fidelity solid of your wing for CAD and molds. "
+    INTRO            = ("Creates a high fidelity solid of the wing for CAD. <br>"
                         "It needs Bezier based airfoils, as only these are smooth and exact. "
                         "<a href='more'>More...</a>")
     INTRO_MORE       = ("The solid is the outer shape of the wing - one smooth body from root to tip, as designed in PC2.\n"

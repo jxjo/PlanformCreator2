@@ -599,11 +599,7 @@ class N_Distrib_Abstract:
 
 
     def __init__(self):
-        """main constructor
-
-        Args:       
-            dataDict: the initial dataDict for self 
-        """
+        """main constructor"""
 
         logger.info (str(self)  + ' created')
 
@@ -620,14 +616,6 @@ class N_Distrib_Abstract:
         return d
 
 
-    def transform_norm (self, xn : float|Array|list, yn : float|Array|list) -> ...:
-        """ 
-        Transforms normalized coordinates into self coordinates
-            --> do nothing - dummy for interface
-        """
-        return xn, yn
-
-
     def at (self, xn: float | Array | list, fast=True) -> float | Array:
         """ main chord function - to be overridden
 
@@ -640,17 +628,11 @@ class N_Distrib_Abstract:
         raise NotImplementedError
 
 
-    def xn_at (self, cn: float) -> float:
+    def xn_at (self, cn: float, fast=True) -> float:
         """ 
-        returns xn at normed chord xn - to be overridden
+        returns xn at normed chord cn - to be overridden
         """
         raise NotImplementedError
-
-
-    @property
-    def at_tip (self, ) -> float:
-        """ returns normalized chord at tip """
-        return self.at (1.0)
 
 
     def set_cn_tip (self, aVal : float):
@@ -680,26 +662,19 @@ class N_Distrib_Bezier (N_Distrib_Abstract):
 
     name            = "Bezier"
     isBezier        = True
-    isTemplate      = True
-
-    description = "Chord based on a Bezier curve function,\n" + \
-                  "allowing multi control points "
-
-    # is the chord distribution defined by wing section or vice versa - overwrite 
-    chord_defined_by_sections = False          # e.g trapezoid
 
 
     def __init__(self, dataDict: dict = None):
-        super().__init__()
         """
         Main constructor
 
         Args:       
-            myWing: parent self belongs to 
             dataDict: data dict having parameters for self . Defaults to None.
         """
 
-        # init Cubic Bezier for chord distribution 
+        super().__init__()
+
+        # init Cubic Bezier for chord distribution
        
         px = [0.0, 0.5, 1.0,  1.0]
         py = [1.0, 1.0, 0.8, 0.05]     
@@ -727,6 +702,7 @@ class N_Distrib_Bezier (N_Distrib_Abstract):
         return self._bezier
 
 
+    @override
     def _as_dict (self) -> dict:
         """ returns a data dict with the parameters of self"""
 
@@ -737,10 +713,11 @@ class N_Distrib_Bezier (N_Distrib_Abstract):
         return d
 
 
+    @override
     def at (self, xn: float | Array | list, fast=True) -> float | Array:
         """ 
         Main chord function - returns cn at xn
-            Normally a linear interpolation is done for fast evaluation (fast=True). 
+            Normally a linear interpolation is done for fast evaluation (fast=True).
             Higher Precision is achieved with interpolation of the curve (fast=False) 
         """
 
@@ -771,10 +748,11 @@ class N_Distrib_Bezier (N_Distrib_Abstract):
         return np.round (cn, 10)
     
 
+    @override
     def xn_at (self, cn: float, fast=True) -> float:
         """ 
         returns xn at normed chord cn
-            Normally a linear interpolation is done for fast evaluation (fast=True). 
+            Normally a linear interpolation is done for fast evaluation (fast=True).
             Higher Precision is achieved with interpolation of the curve (fast=False) 
         """
 
@@ -789,15 +767,15 @@ class N_Distrib_Bezier (N_Distrib_Abstract):
 
         # cn either on straight line or on Bezier 
 
-        cn_bezier_start = self._bezier.cpoints_y[0]
+        xn_bezier_start, cn_bezier_start = self._bezier.cpoints[0]
 
-        if cn > cn_bezier_start:         
-            xn_line, cn_line = self.line_from_root ()
-            xn = round (np.interp(cn, cn_line, xn_line),10)
+        if cn > cn_bezier_start:                                # np.interp needs increasing cn
+            xn = round (np.interp (cn, [cn_bezier_start, 1.0], [xn_bezier_start, 0.0]), 10)
         else:    
             xn = round (self._bezier.eval_x_on_y (cn, fast=fast), 10)
 
         return xn
+
 
     @override
     def set_cn_tip (self, aVal : float):
@@ -815,6 +793,7 @@ class N_Distrib_Bezier (N_Distrib_Abstract):
             self._bezier.set_cpoint (-2, tx, ty)
 
 
+    @override
     def polyline (self) -> Polyline:
         """ 
         Normalized polyline of chord along xn
@@ -929,9 +908,6 @@ class N_Distrib_Trapezoid (N_Distrib_Abstract):
     name            = "Trapezoid"
     isTrapezoidal   = True
 
-    description     = "Chord defined by its wing sections,\n" + \
-                      "which have the attribute 'Defines planform'" 
-
     # is the chord defined by wing section or vice versa - overwrite 
     chord_defined_by_sections = True          # e.g trapezoid
 
@@ -942,7 +918,6 @@ class N_Distrib_Trapezoid (N_Distrib_Abstract):
 
         Args:       
             planform: parent self belongs to - Trapezoidal need the wing sections
-            dataDict: dictionary with parameters for self 
         """
 
         self._planform = planform 
@@ -950,6 +925,7 @@ class N_Distrib_Trapezoid (N_Distrib_Abstract):
         super().__init__ ()
 
 
+    @override
     def polyline (self, npoints = 2) -> Polyline:
         """ 
         Normalized polyline of chord along xn (root cn[0]=1.0)
@@ -984,6 +960,7 @@ class N_Distrib_Trapezoid (N_Distrib_Abstract):
         return np.round(xn,10), np.round(cn,10) 
 
 
+    @override
     def at (self, xn: float | Array | list, fast=True) -> float | Array:
         """ 
         Main chord function - returns cn at xn
@@ -992,9 +969,10 @@ class N_Distrib_Trapezoid (N_Distrib_Abstract):
         xn_arr, cn_arr = self.polyline()
         cn = np.interp(xn, xn_arr, cn_arr)                      # linear interpolation in polyline
 
-        return round (cn,10) if np.isscalar (cn) else np.round (cn,10)
+        return np.round (cn,10)
 
 
+    @override
     def xn_at (self, cn: float, fast=True) -> float:
         """ 
         returns xn at normed chord cn
@@ -1018,11 +996,10 @@ class N_Distrib_Elliptical (N_Distrib_Abstract):
     """
 
     name            = "Elliptical"
-    description     = "Chord being pure elliptical"
-
     isElliptical    = True 
 
 
+    @override
     def at (self, xn: float | Array | list, fast=True) -> float | Array:
         """ 
         Main chord function - returns cn at xn
@@ -1032,9 +1009,10 @@ class N_Distrib_Elliptical (N_Distrib_Abstract):
         else:
             xn = np.clip (np.asarray (xn, dtype=float), 0.0, 1.0)
         cn = np.sqrt(1.0 - (xn ** 2))                       # Pythagoras
-        return round (cn,10) if np.isscalar (cn) else np.round (cn,10)
+        return np.round (cn,10)
 
 
+    @override
     def xn_at (self, cn: float, fast=True) -> float:
         """ 
         returns xn at normed chord cn
@@ -1044,6 +1022,7 @@ class N_Distrib_Elliptical (N_Distrib_Abstract):
         return round (xn,10) 
 
 
+    @override
     def polyline (self) -> Polyline:
         """ 
         Normalized polyline of elliptical chord along xn 0..1
@@ -3306,7 +3285,7 @@ class Planform:
         if not self.n_distrib.isBezier or not self.n_ref_line.is_straight_line():
             return None
 
-        chord_bezier : Bezier = self.n_distrib._bezier
+        chord_bezier : Bezier = self.n_distrib.bezier
         xn = np.asarray(chord_bezier.cpoints_x, dtype=float)
         cn = np.asarray(chord_bezier.cpoints_y, dtype=float)
 
@@ -3632,7 +3611,7 @@ class Planform:
     def t_plan_to_norm (self, x : float|Array|list, y : float|Array|list) -> ...:
         """
         Transforms planform(wing) coordinates into normalized coordinates  
-            - reverse of 'transform_norm' 
+            - reverse of 't_norm_to_plan' 
 
         Args:
             x,y: planform coordinates - either float, list or Array to transform 

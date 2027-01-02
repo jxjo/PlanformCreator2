@@ -15,6 +15,7 @@ This feature release adds STEP export.
 - VLM: Correct the mirrored half of the wing for wings with dihedral. Lift was too low with dihedral (thanks [brendan779](https://github.com/brendan779)!)
 - VLM: Do not drop the influence of very narrow tip panels. Polars ended too early and 'Set to max' did not work for such wings (e.g. Amokka) (thanks [brendan779](https://github.com/brendan779)!)
 - Airfoils: An airfoil assigned from outside the project is always copied into the airfoils directory
+- Planform: Wing sections with fixed chord are placed correctly on a tapered straight part at the root of a Bezier planform
 
 
 ## 5.1.0
