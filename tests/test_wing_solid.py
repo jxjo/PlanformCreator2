@@ -28,7 +28,7 @@ import numpy as np
 from airfoileditor.base.spline              import Bezier
 from airfoileditor.model.airfoil            import Airfoil
 from planformcreator2.model.wing            import Wing
-from planformcreator2.model.wing_solid      import (Wing_Solid, Status, SPAN_FIT_TOL, STRAK_DEV_WARN,
+from planformcreator2.model.wing_solid      import (Wing_Solid, Status, SPAN_FIT_TOL, STRAK_DEV_MAX, STRAK_DEV_WARN,
                                                     TIP_FOLD_TOL, TIP_SHEAR_FROM, TIP_SHEAR_TO)
 from planformcreator2.model.wing_solid_geometry import (Airfoil_Solid, Station_Placement, bspline_basis,
                                                         clamped_knots, mesh_volume, normal_distance)
@@ -204,8 +204,8 @@ class WingSolidTests (unittest.TestCase):
         for name, solid in self.solids.items ():
             with self.subTest (name):
                 self.assertTrue (solid.is_built, [str (m) for m in solid.messages])
-                self.assertLess (solid.fit_max_dev, SPAN_FIT_TOL)
-                self.assertEqual (solid.panels[0].brep.check (), [])
+                self.assertLess (solid.fit.max_dev, SPAN_FIT_TOL)
+                self.assertEqual (solid.brep.check (), [])
 
 
     def test_only_positive_messages (self):
@@ -221,8 +221,8 @@ class WingSolidTests (unittest.TestCase):
             for s, station in ((0.0, 0), (solid.span, -1)):
                 with self.subTest (name, s=s):
                     a = solid.airfoil_at (s)
-                    self.assertTrue (np.allclose (a.upper_cpoints, solid.panels[0].stations.airfoils[station].upper_cpoints, atol=1e-9))
-                    self.assertTrue (np.allclose (a.lower_cpoints, solid.panels[0].stations.airfoils[station].lower_cpoints, atol=1e-9))
+                    self.assertTrue (np.allclose (a.upper_cpoints, solid.stations.airfoils[station].upper_cpoints, atol=1e-9))
+                    self.assertTrue (np.allclose (a.lower_cpoints, solid.stations.airfoils[station].lower_cpoints, atol=1e-9))
 
 
     def test_te_gap_along_span (self):
@@ -269,11 +269,11 @@ class WingSolidTests (unittest.TestCase):
 
     def test_mirrored_brep_is_valid (self):
         solid = self.solids["simple_strak"]
-        brep  = solid.breps ("left", 40.0)[0]
+        brep  = solid.brep_of_half ("left", 40.0)
         self.assertEqual (brep.check (), [])
         self.assertTrue (np.all (brep.upper.cpoints[..., 1] <= -40.0 + 1e-9))
         # mirroring flips the orientation of the skins
-        self.assertNotEqual (brep.faces[0].same_sense, solid.panels[0].brep.faces[0].same_sense)
+        self.assertNotEqual (brep.faces[0].same_sense, solid.brep.faces[0].same_sense)
 
 
     @staticmethod
@@ -300,8 +300,8 @@ class ThickRootTests (unittest.TestCase):
         quality = self.solid.quality                                            # kink rounded by the span fit only
         self.assertTrue (SPAN_FIT_TOL < quality.dev_max < STRAK_DEV_WARN)
         self.assertAlmostEqual (quality.dev_max_at, 150.0)
-        self.assertAlmostEqual (quality.dev_max, self.solid.fit_max_dev, delta=1e-4)
-        self.assertEqual (self.solid.panels[0].brep.check (), [])
+        self.assertAlmostEqual (quality.dev_max, self.solid.fit.max_dev, delta=1e-4)
+        self.assertEqual (self.solid.brep.check (), [])
 
 
     def test_strak_kink_warning_at_section (self):
@@ -326,7 +326,7 @@ class SmoothStrakTests (unittest.TestCase):
         self.assertTrue (self.solid.is_built)
         self.assertNotIn ("STRAK_KINK", [m.code for m in self.solid.messages])
         self.assertLess (self.solid.kink_max, 0.2)
-        self.assertLess (self.solid.fit_max_dev, SPAN_FIT_TOL)
+        self.assertLess (self.solid.fit.max_dev, SPAN_FIT_TOL)
 
         (msg,) = [m for m in self.solid.quality_messages if m.code == "STRAK_DEV"]
         self.assertEqual (msg.status, Status.WARNING)
@@ -371,9 +371,9 @@ class SmallTipTests (unittest.TestCase):
     def test_builds_within_fit_tolerance (self):
         solid = self.solid
         self.assertTrue (solid.is_built, [str (m) for m in solid.messages])
-        self.assertLess (solid.fit_max_dev, SPAN_FIT_TOL)
+        self.assertLess (solid.fit.max_dev, SPAN_FIT_TOL)
         self.assertNotIn ("TIP_FOLD", [m.code for m in solid.messages])
-        self.assertEqual (solid.panels[0].brep.check (), [])
+        self.assertEqual (solid.brep.check (), [])
         self.assertTrue (solid.tip_zone.s_zone < solid.tip_zone.s_shear < solid.span)
 
 
@@ -397,7 +397,7 @@ class SmallTipTests (unittest.TestCase):
                 airfoil = solid.airfoil_at (s)
                 self.assertAlmostEqual (airfoil.te_gap * chord, 0.5, delta=1e-6)
                 self.assertFalse (airfoil.sides_cross ())
-        brep = solid.panels[0].brep                                     # also of the fitted solid
+        brep = solid.brep                                     # also of the fitted solid
         w    = np.linspace (0.0, 1.0, 11)
         gap  = np.linalg.norm (brep.edges["te_upper"].curve.eval (w) - brep.edges["te_lower"].curve.eval (w), axis=1)
         self.assertTrue (np.allclose (gap, 0.5, atol=1e-3))
@@ -437,17 +437,17 @@ class TypicalWingTests (unittest.TestCase):
         solid = self.solid
         self.assertTrue (solid.is_built, [str (m) for m in solid.messages])
         self.assertTrue (self.dihedral.is_built, [str (m) for m in self.dihedral.messages])
-        self.assertEqual (solid.panels[0].brep.check (), [])
+        self.assertEqual (solid.brep.check (), [])
         for s in (solid, self.dihedral):                                # constant dihedral - root is the bisector
             self.assertEqual ([(m.code, m.status) for m in s.messages], [("TIP_CHORD", Status.INFO), ("STRAK_DEV", Status.OK)])
-        self.assertLess  (solid.fit_max_dev, SPAN_FIT_TOL)
+        self.assertLess  (solid.fit.max_dev, SPAN_FIT_TOL)
         self.assertAlmostEqual (solid.volume / 1000.0, 2242.94, delta=0.5)   # OpenCascade, design §9.2
 
 
     def test_root_cap_in_symmetry_plane (self):
         u = np.linspace (0.0, 1.0, 50)
         for solid in (self.solid, self.dihedral):
-            for skin in (solid.panels[0].fit.upper, solid.panels[0].fit.lower):
+            for skin in (solid.fit.upper, solid.fit.lower):
                 self.assertLess (np.abs (skin.eval (u, np.array ([0.0]))[..., 1]).max (), 1e-9)
 
 
@@ -476,17 +476,17 @@ class TypicalWingTests (unittest.TestCase):
 
     def test_tip_regular (self):
         """Rhino feedback - no wiggles, no fold beyond the tip plane and no knot crowding at the steep tip."""
-        fit   = self.solid.panels[0].fit
+        fit   = self.solid.fit
         w     = np.linspace (0.9, 1.0, 5001)
         for solid in (self.solid, self.dihedral):
             for name, sign in (("le", 1.0), ("te_upper", -1.0), ("te_lower", -1.0)):
                 with self.subTest (flat=solid.flat, edge=name):
-                    p = solid.panels[0].brep.edges[name].curve.eval (w)
+                    p = solid.brep.edges[name].curve.eval (w)
                     self.assertTrue (np.all (np.diff (p[:, 1]) > -TIP_FOLD_TOL))         # y increasing - no fold
                     self.assertTrue (np.all (sign * np.diff (p[:, 0]) > 0.0))          # LE aft, TE forward - no wiggle
                     self.assertLessEqual (p[:, 1].max (), solid.span + TIP_FOLD_TOL)  # no overshoot of the tip
             self.assertNotIn ("TIP_FOLD", [m.code for m in solid.messages])
-        knots = np.unique (fit.knots_w) * self.solid.span                # v = w for the single panel
+        knots = np.unique (fit.knots) * self.solid.span
         self.assertGreaterEqual (np.diff (knots).min (), 0.5 - 1e-6)            # H_MIN_TIP
         self.assertEqual (len (knots) - 2, fit.n_knots)                         # simple knots - a cubic fit is C2
 
@@ -508,16 +508,16 @@ class ChallengingWingTests (unittest.TestCase):
 
     WINGS = {"bow"          : (835.17,  0.03, []),                              # volume by OpenCascade [cm³], max. deviation
              "cambered"     : (2168.24, 0.10, ["LE_G2"]),                       #   [mm] and warnings
-             "blended_body" : (8403.84, 1.00, ["STRAK_KINK", "STRAK_DEV"])}
+             "blended_body" : (8403.84, 1.00, ["STRAK_KINK"])}
 
 
     def test_valid_solid (self):
         for name, (volume, dev_max, warnings) in self.WINGS.items ():
             with self.subTest (name):
                 solid = built_solid (name)
-                fit   = solid.panels[0].fit
+                fit   = solid.fit
                 self.assertTrue (solid.is_built, [str (m) for m in solid.messages])
-                self.assertEqual (solid.panels[0].brep.check (), [])
+                self.assertEqual (solid.brep.check (), [])
                 self.assertAlmostEqual (solid.volume / 1000.0, volume, delta=0.0002 * volume)
                 self.assertLess (solid.quality.dev_max, dev_max)
                 self.assertEqual ([m.code for m in solid.messages if m.status == Status.WARNING], warnings)
@@ -525,6 +525,31 @@ class ChallengingWingTests (unittest.TestCase):
                 u, v = np.linspace (0.0, 1.0, 50), np.linspace (0.0, 1.0, 500)
                 for skin in (fit.upper, fit.lower):
                     self.assertGreater (np.diff (skin.eval (u, v)[..., 1], axis=1).min (), 0.0)         # no fold along the span
+
+
+    def test_export_blocked_if_deviation_too_large (self):
+        """Corner in the outline - there is a solid, but it's no high fidelity anymore."""
+        self.assertTrue (built_solid ("bow").is_exportable)
+        solid = built_solid ("blended_body")
+        self.assertGreater (solid.quality.dev_max, STRAK_DEV_MAX)
+        self.assertEqual ((solid.is_built, solid.is_exportable), (True, False))
+        self.assertEqual ([m.code for m in solid.messages if m.status == Status.ERROR], ["STRAK_DEV"])
+
+        exporter = Wing (str (SOLID_DIR / "blended_body.pc2")).exporter_step
+        with tempfile.TemporaryDirectory () as tmp:
+            exporter.set_export_dir (tmp)
+            self.assertFalse (exporter.do_it ().is_exportable)
+            self.assertEqual (list (Path (tmp).rglob ("*.step")), [])
+
+
+    def test_help_texts_are_short (self):
+        """Help has to fit into the view panel - about two lines of 40 characters."""
+        names = ("blended_body", "cambered", "thick_root")
+        msgs  = [m for name in names for m in built_solid (name).messages] + built_solid ("thick_root", te_gap=None, smooth_strak=False).messages
+        for m in msgs:
+            if m.status in (Status.WARNING, Status.ERROR):
+                with self.subTest (m.code):
+                    self.assertTrue (20 < len (m.help) <= 110, m.help)
 
 
     def test_span_parameter_with_straight_root (self):
@@ -557,7 +582,7 @@ class PreCheckAndBuildTests (unittest.TestCase):
 
         self.assertTrue (solid.build ())
         self.assertTrue (solid.is_built)
-        self.assertEqual (solid.panels[0].fit.n_knots, 3)                       # uniform - no refinement needed
+        self.assertEqual (solid.fit.n_knots, 3)                       # uniform - no refinement needed
         self.assertEqual (solid.messages, solid.pre_check_messages + solid.build_messages + solid.quality_messages)
 
         solid.pre_check ()                                                      # resets the build
@@ -582,7 +607,7 @@ class PreCheckAndBuildTests (unittest.TestCase):
         self.assertFalse (solid.is_built)
         self.assertEqual ([m.code for m in solid.build_messages], ["SIDES_CROSS"])
         with self.assertRaises (RuntimeError):                                  # stopped before the fit
-            solid.panels[0].fit
+            solid.fit
         with self.assertRaises (RuntimeError):
             solid.write_step ("never.step")
 
@@ -593,7 +618,7 @@ class PreCheckAndBuildTests (unittest.TestCase):
     def test_exception_reported (self):
         solid = Wing_Solid (Wing (str (SOLID_DIR / "simple_trapez.pc2")))
         with mock.patch ("planformcreator2.model.wing_solid.DEV_MODE", False), \
-             mock.patch.object (Wing_Solid, "_fit_panel", side_effect=ValueError ("boom")):
+             mock.patch.object (Wing_Solid, "_fit_surfaces", side_effect=ValueError ("boom")):
             self.assertFalse (solid.build ())
 
         self.assertFalse (solid.is_built)
@@ -602,7 +627,7 @@ class PreCheckAndBuildTests (unittest.TestCase):
 
 
     def test_exception_raised_in_dev_mode (self):
-        for method, pre_check_ok in (("_make_panels", False), ("_fit_panel", True)):
+        for method, pre_check_ok in (("_check_tip_chord", False), ("_fit_surfaces", True)):
             with self.subTest (method=method):
                 solid = Wing_Solid (Wing (str (SOLID_DIR / "simple_trapez.pc2")))
                 with mock.patch ("planformcreator2.model.wing_solid.DEV_MODE", True), \
@@ -644,13 +669,12 @@ class PreCheckAndBuildTests (unittest.TestCase):
         self.assertEqual (msg.span_range, (600.0, 600.0))
 
 
-    def test_panel_results_before_build (self):
+    def test_results_before_build (self):
         solid = Wing_Solid (Wing (str (SOLID_DIR / "simple_trapez.pc2")))
         solid.pre_check ()
-        panel = solid.panels[0]
         for result in ("stations", "fit", "brep"):
             with self.subTest (result=result), self.assertRaises (RuntimeError):
-                getattr (panel, result)
+                getattr (solid, result)
 
 
 
@@ -695,11 +719,13 @@ class QualityAndMeshTests (unittest.TestCase):
         u, v = np.linspace (0.0, 1.0, 21), np.linspace (0.0, 1.0, 31)
         for name in ("simple_twisted", "small_tip"):
             with self.subTest (name):
-                skin    = built_solid (name).panels[0].fit.upper
+                skin    = built_solid (name).fit.upper
                 normals = skin.normals (u, v)
                 self.assertTrue (np.allclose (np.linalg.norm (normals, axis=2), 1.0))
                 for i, j in ((3, 5), (10, 15), (18, 25)):
-                    ref = skin.normal (u[i], v[j], 1e-5)
+                    h   = 1e-5
+                    ref = np.cross (skin.eval ([u[i] + h], [v[j]]) - skin.eval ([u[i] - h], [v[j]]),
+                                    skin.eval ([u[i]], [v[j] + h]) - skin.eval ([u[i]], [v[j] - h]))[0, 0]
                     self.assertTrue (np.allclose (normals[i, j], ref / np.linalg.norm (ref), atol=1e-5))
 
 

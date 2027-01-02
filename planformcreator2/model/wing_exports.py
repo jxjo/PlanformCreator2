@@ -1843,11 +1843,11 @@ class Exporter_STEP (Exporter_Abstract):
     def do_it (self, step_filename: str | None = None) -> Wing_Solid:
         """
         main entry: build the solid and write it to the STEP file defined in self parameters.
-        Returns the Wing_Solid with the results of the build - no file is written if it couldn't be built
+        Returns the Wing_Solid with the results of the build - no file is written if it is not exportable
         """
         solid = self.build_solid ()
-        if not solid.is_built:
-            logger.error (f"STEP file not written - solid of {self._wing.name} couldn't be built")
+        if not solid.is_exportable:
+            logger.error (f"STEP file not written - solid of {self._wing.name} couldn't be built or deviates too much")
             return solid
 
         self._ensure_export_dir()

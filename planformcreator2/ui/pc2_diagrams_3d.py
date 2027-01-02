@@ -9,8 +9,8 @@ from typing import TYPE_CHECKING, override
 import numpy as np
 import pyqtgraph as pg
 from PyQt6.QtCore import QEvent, QEventLoop, QObject, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QVector3D
-from PyQt6.QtWidgets import QApplication, QFileDialog, QGraphicsItem, QGridLayout, QVBoxLayout, QWidget
+from PyQt6.QtGui import QColor, QCursor, QMatrix4x4, QOffscreenSurface, QOpenGLContext, QVector3D
+from PyQt6.QtWidgets import QApplication, QFileDialog, QGraphicsItem, QGridLayout, QToolTip, QVBoxLayout, QWidget
 
 from airfoileditor.base.artist          import Artist, Text_Button
 from airfoileditor.base.diagram         import Diagram, Diagram_Item
@@ -1037,6 +1037,8 @@ class Item_Solid_Deviation (Diagram_Item):
         self._solid_fitted = None                                   # solid the view range was set for
         super().__init__(*args, **kwargs)
 
+        self.setContentsMargins(0, 30, 10, 0)           # title and subtitle above and buttons below the GL view
+
 
     @property
     def solid (self) -> Wing_Solid:
@@ -1107,18 +1109,15 @@ class Diagram_Step (Diagram):
     VIEW_PANEL_WIDTH = 300
     HELP_WIDTH       = 235                                      # width of the help text in a panel
 
-    # hints for users who don't export a wing that often
-
-    HINT_PRE_CHECK   = "Is the wing ready to become a solid?"
-    HINT_GENERATE    = "Build a closed, smooth body - e.g. for molds."
-    HINT_QUALITY     = "Is the solid smooth and close to your design?"
-    HINT_EXPORT      = "Write the solid as STEP file for your CAD."
-    HINT_EXPORT_TIP  = ("Curvature or zebra analysis in your CAD program: if the colors look stepped or rough,\n"
-                        "switch the analysis to 'High quality' or a finer display mesh -\n"
-                        "e.g. Fusion: 'High Quality' in the curvature map, Rhino: 'Adjust mesh...' in the zebra analysis.\n\n"
-                        "This only changes how the CAD program displays the surface -\n"
-                        "the exported surface is always the same, exact and smooth.\n"
-                        "A suspected artefact can be checked with a planar section.")
+    INTRO            = ("Creates a high fidelity solid of your wing for CAD and molds. "
+                        "It needs Bezier based airfoils, as only these are smooth and exact. "
+                        "<a href='more'>More...</a>")
+    INTRO_MORE       = ("The solid is the outer shape of the wing - one smooth body from root to tip, as designed in PC2.\n"
+                        "Spars, servo bays or mold halves are added in your CAD program.\n\n"
+                        "Not suited are wings with distinct corners in the outline or a dihedral changing along the span.\n"
+                        "Airfoils which are not Bezier based can be converted in AirfoilEditor.\n\n"
+                        "If curvature or zebra stripes look rough in your CAD program, choose a finer display there\n"
+                        "(e.g. Fusion: 'High Quality') - the exported surface itself is always smooth.")
 
 
     def __init__(self, *args, **kwargs):
@@ -1170,8 +1169,8 @@ class Diagram_Step (Diagram):
 
     @property
     def is_exportable (self) -> bool:
-        """ True if the solid is built and can be exported """
-        return self.solid.is_built and not self.is_running
+        """ True if the solid is built and good enough to be exported """
+        return self.solid.is_exportable and not self.is_running
 
 
     # ----- items and panels -------------------------------------------------
@@ -1250,6 +1249,12 @@ class Diagram_Step (Diagram):
         l = QVBoxLayout()
         l.setContentsMargins (0, 0, 0, 0) 
 
+        # introduction for users who don't export a wing that often
+
+        intro = Label (l, get=self.INTRO, style=style.COMMENT, wordWrap=True, height=60)
+        intro.setContentsMargins (10, 5, 10, 0)
+        intro.linkActivated.connect (self._show_intro_more)
+
         panels = [self.panel_pre_check, self.panel_generate, self.panel_quality]
         for panel in panels:
             l.addWidget (panel, stretch=0)
@@ -1259,11 +1264,18 @@ class Diagram_Step (Diagram):
 
         self._viewPanel = Container_Panel (layout=l, width=self.VIEW_PANEL_WIDTH)
 
+        self._viewPanel.set_background_color (darker_factor=100)
+
         # no app model - self handles the changes of its widgets 
 
         for panel in panels + [self.panel_export]:
             for w in panel.widgets:
                 w.sig_changed.connect (self._on_widget_changed)
+
+
+    def _show_intro_more (self, *_):
+        """ show more about the scope of the export as tooltip - until the user clicks or leaves """
+        QToolTip.showText (QCursor.pos(), self.INTRO_MORE, msecShowTime=60000)
 
 
     @property
@@ -1273,8 +1285,6 @@ class Diagram_Step (Diagram):
         if self._panel_pre_check is None:
 
             l = QGridLayout()
-            Label (l,0,0, get=self.HINT_PRE_CHECK, style=style.COMMENT,     # replaced by the help if there are problems
-                   hide=lambda: bool (self._help_text (self.solid.pre_check_messages)))
             l.addWidget (self._create_result_widget (text     = self._pre_check_text,
                                                      show     = lambda: self.solid.is_pre_checked,
                                                      messages = lambda: self.solid.pre_check_messages), 1, 0)
@@ -1297,8 +1307,6 @@ class Diagram_Step (Diagram):
 
             l = QGridLayout()
             r = 0
-            Label  (l,r,0, colSpan=3, get=self.HINT_GENERATE, style=style.COMMENT)
-            r += 1
             FieldF (l,r,0, lab="TE thickness", width=70, unit="mm", step=0.1, dec=1, lim=Exporter_STEP.TE_GAP_RANGE,
                     obj=lambda: self.exporter_step, prop=Exporter_STEP.te_gap,
                     toolTip="Absolute thickness of the trailing edge - constant up to the tip.\n"
@@ -1352,9 +1360,6 @@ class Diagram_Step (Diagram):
 
             l = QGridLayout()
             r = 0
-            Label (l,r,0, get=self.HINT_QUALITY, style=style.COMMENT,       # replaced by the help if there are problems
-                   hide=lambda: bool (self._help_text (self.solid.quality_messages)))
-            r += 1
             l.addWidget (self._create_result_widget (text     = self._quality_text,
                                                      show     = lambda: self.solid.is_built,
                                                      messages = lambda: self.solid.quality_messages), r, 0)
@@ -1398,8 +1403,6 @@ class Diagram_Step (Diagram):
 
             l = QGridLayout()
             r = 0
-            Label    (l,r,0, colSpan=4, get=self.HINT_EXPORT, style=style.COMMENT, toolTip=self.HINT_EXPORT_TIP)
-            r += 1
             CheckBox (l,r,0, colSpan=3, text="Full wing",
                       obj=lambda: self.exporter_step, prop=Exporter_STEP.full_wing,
                       toolTip="Export both wing halves as two solids.")
@@ -1476,7 +1479,7 @@ class Diagram_Step (Diagram):
         worst = Solid_Message.worst_status (messages)
         if worst not in (Status.ERROR, Status.WARNING):
             return ""
-        return "\n\n".join (dict.fromkeys (m.help for m in messages if m.status == worst))
+        return "\n".join (dict.fromkeys (m.help for m in messages if m.status == worst))
 
 
     @staticmethod
@@ -1505,17 +1508,15 @@ class Diagram_Step (Diagram):
             return "Generating ..."
         if not self.solid.is_built:
             return "Generation failed" if self.solid.build_messages else ""
-        panels  = self.solid.panels
-        n_knots = sum (panel.fit.n_knots for panel in panels)
-        n_faces = sum (len (panel.brep.faces) for panel in panels)  # upper, lower, TE, root and tip cap per panel
-        panel_s = "panel" if len (panels) == 1 else "panels"
-        return f"{len (panels)} {panel_s}, {n_faces} faces, {n_knots} span knots"
+        return f"Solid with {len (self.solid.brep.faces)} faces, {self.solid.fit.n_knots} span knots"
 
 
     def _quality_text (self) -> str:
         """ result of the quality assessment """
         if self.solid.quality is None:
             return "Quality couldn't be assessed"
+        if not self.solid.is_exportable:
+            return "Solid can't be exported"
         return self._warnings_text (self.solid.quality_messages) or "Solid matches your design"
 
 
@@ -1574,7 +1575,7 @@ class Diagram_Step (Diagram):
 
         self.panel_pre_check.set_switched_on (not self.solid.is_built or self._item_solid is None)
         self.panel_quality.set_switched_on   (self.solid.is_built)
-        self.panel_export.set_switched_on    (self.solid.is_built)
+        self.panel_export.set_switched_on    (self.solid.is_exportable)
 
 
     def _queue_pre_check (self, delay : int):

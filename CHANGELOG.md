@@ -8,7 +8,7 @@ This feature release adds STEP export.
 
 ### Added 
 
-- Wing: STEP export 
+- Wing: STEP export of the wing as a smooth high fidelity solid - e.g. for molds. Bezier based airfoils are required.
 
 ### Fixed
 

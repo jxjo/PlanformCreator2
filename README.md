@@ -11,6 +11,8 @@ Version 5 integrates [NeuralFoil](https://github.com/peterdsharpe/NeuralFoil) as
 
 Version 5.1 adds 3D views of the wing and its panel mesh, twist and dihedral at wing sections, and STL export.
 
+Version 5.2 adds the STEP export of the wing as a smooth high fidelity solid.
+
 > [!TIP]
 > **New to wing analysis?** Start with [About Version 5.0](doc/About_5.0_en.md). It explains in plain terms how paneling, drag and T1/T2 polars work, what the results can and cannot tell you, and shows interactive demos.
 
@@ -24,7 +26,7 @@ Version 5.1 adds 3D views of the wing and its panel mesh, twist and dihedral at 
 * Define the flap hinge line and flap groups
 * Set twist and dihedral at wing sections
 * View the final wing in 3D
-* Export the planform as DXF for use in CAD, or the wing surface as STL
+* Export the planform as DXF for use in CAD, the wing as a solid (STEP), or the wing surface as STL
 
 ### Airfoils and Polars
 * Assign airfoils to wing sections and edit them using [AirfoilEditor](https://github.com/jxjo/AirfoilEditor)
@@ -188,6 +190,22 @@ An optional common trailing-edge thickness (TE gap), specified in millimeters, r
 ### Export as CSV File
 
 Export wing-section geometry as CSV.
+
+
+### Export as STEP File
+
+Export the finished wing as a solid for CAD, for example to build molds. PC2 focuses on **high fidelity**: the solid is the wing you designed, as one smooth, closed body from root to tip. The airfoils at the wing sections are exact, in between the solid typically follows the design within a few hundredths of a millimeter.
+
+* **Bezier based airfoils are required.** A Bezier curve describes an airfoil exactly and can be written to the STEP file as it is, while an airfoil defined by points would first have to be approximated. Airfoils can be converted to Bezier in [AirfoilEditor](https://github.com/jxjo/AirfoilEditor).
+* The trailing edge gets a constant thickness in millimeters up to the tip.
+* *Smooth strak* rounds the small kinks where the airfoil blending changes at a wing section.
+
+The export leads through four steps: *Pre-Check* of the wing, *Solid Wing* to generate the solid, *Quality* with the deviation from the design and zebra stripes, and *Export*.
+
+The solid is the outer shape of the wing. It is the starting point for your CAD program, where spars, servo bays or mold halves are added. Wings with distinct corners in the outline (e.g. a trapezoidal wing with a strong change of taper) or with a dihedral changing along the span are not suited. If the solid deviates by more than 0.5 mm from the design, it can't be exported.
+
+> [!TIP]
+> If curvature or zebra stripes look rough in your CAD program, choose a finer display, e.g. 'High Quality' in Fusion. This only changes how the surface is displayed.
 
 
 ### Export as STL File

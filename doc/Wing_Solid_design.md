@@ -1,7 +1,9 @@
 # Wing_Solid – Design
 
-Status: **model and STEP export implemented and beta tested** – UI (§8.4) with pre-check, build, quality, zebra and export implemented  
-Scope: smooth, closed 3D solid of a PC2 wing for mold making, exported as STEP – without external CAD dependencies.
+Status: **implemented and beta tested** – model, STEP export and UI. The scope is fixed (§1.1), only maintenance from here.
+Scope: **high fidelity** solid of a PC2 wing based on Bézier airfoils – smooth, closed, exported as STEP – without external CAD dependencies.
+
+---
 
 ---
 
@@ -19,10 +21,26 @@ PC2 knows the exact geometry between the sections, so it builds the surfaces its
 | OpenCascade (pythonocc/OCP) inside PC2 | rejected – heavy binary dependency, PyInstaller bloat |
 | **Native: PC2 builds B-spline surfaces and writes STEP** | **chosen** – numpy only, full control of the geometry |
 
-Positioning: dedicated tools like WingMaker (OCP based, reads `.pc2` files, focus on inner parts –
-joiner, servo tray, molds) go further. The STEP export stays in PC2 because PC2 is closest to the airfoils and
-the planform: the user sees the effect of a change at once and iterates fast. Such tools can import PC2's STEP
-as an option.
+### 1.1 Scope
+
+**In scope – do one thing really well:** the outer shape of a wing as one smooth, closed body from root to tip, as close as possible
+to the design of PC2.
+
+- **Bézier based airfoils are a precondition** (P1), not a limitation to be removed: a Bézier is exact geometry in the STEP file.
+  An airfoil given by points would have to be approximated first – the best place for this is AirfoilEditor.
+- The user sees the effect of a change of airfoils or planform at once, with the deviation from the design.
+
+**Not in scope:**
+
+| Topic | Instead |
+|---|---|
+| Airfoils given by points (`.dat`) | convert to Bézier in AirfoilEditor |
+| Splitting the surface at corners of the outline or at dihedral kinks | dihedral kinks are an ERROR (P2), rounded corners are reported, no export above 0.5 mm deviation (`STRAK_DEV`) |
+| Spars, joiners, servo bays, mold halves, foam or printed wings | CAD or a dedicated building tool like WingMaker, which reads `.pc2` files |
+| Rounded tip, hinge line, further views | CAD |
+
+A dedicated building tool needs a CAD kernel and goes much further. PC2 doesn't compete with it – the `.pc2` file is the interface.
+PC2 will refer to such a tool as soon as it is published.
 
 ---
 
@@ -45,7 +63,7 @@ as an option.
 |---|---|---|
 | P0 | All airfoil files of the `.pc2` file were found – PC2 silently replaces a missing file by an example airfoil (root, tip) or a strak airfoil (`WingSection.airfoil_file_missing`) | ERROR |
 | P1 | All section airfoils (excluding panel helper sections) are **Bézier** based – a `.dat` airfoil counts if a `.bez` airfoil with the same name is in its directory | ERROR |
-| P2 | **No dihedral kink** (constant dihedral is fine, §7.1) | ERROR |
+| P2 | **No dihedral kink** (constant dihedral is fine, §7.1) – the solid is one smooth body | ERROR |
 | P5 | Section airfoils are G2 at the LE: `|κ_le_upper − κ_le_lower| ≤ LE_CURV_TOL` (2.0) | ERROR |
 
 (P3 was dropped with the constant TE gap, §6.2. P4 – same number of control points – was dropped as well: different
@@ -239,21 +257,14 @@ root control points, `u_start = eval_u_on_x(1 − x_blend)`):
 - Every station is planar → the caps are true planes.
 - Full wing: second solid by mirroring (orientation determined geometrically); fuselage width offsets the halves.
 
-### 7.1 Dihedral and panels
+### 7.1 Dihedral
 
 - **Option `flat` (default):** the half wing is rotated back into the x-y plane – the usual base for a mold.
 - **With dihedral (`flat = False`):** the root is the bisector plane to the mirrored half (`y = 0`); the root
   station is stretched normal to the chord by `1 / cos (dihedral)` (`Station_Placement.stretch`). Both halves
-  meet flush. Risk (WingMaker): a thick root with dihedral can fold across the mirror plane if the first stations
-  are too close to the root (s < ≈ 2·h·tan(dihedral)) – a check `ROOT_FOLD` is planned.
-- **Prepared for dihedral kinks:** the span is split into **panels**; steps 3–5 work per panel (own stations,
-  fit with end constraints, skins). Today exactly one panel – code rule: always loop over `panels`. At a kink
-  both panels end in the bisector plane. Topology (one solid with shared kink edges, or one solid per panel)
-  is decided when implemented.
-
-### 7.2 Hinge line (later)
-
-Optional hinge-line curve from the PC2 flaps as a separate curve in the STEP file, not part of the solid.
+  meet flush. Limit: a thick root with a large dihedral can fold across the mirror plane if the first stations
+  are too close to the root (s < ≈ 2·h·tan(dihedral)) – not checked, `flat` doesn't have it.
+- A dihedral changing along the span is out of scope (§1.1, P2).
 
 ---
 
@@ -269,7 +280,7 @@ Wing ──► Exporter_STEP (parms) ──► Wing_Solid (geometry) ──► S
 
 | Module | Contents |
 |---|---|
-| [wing_solid.py](../planformcreator2/model/wing_solid.py) | model: constants, `Solid_Message`, typed results (`Solid_Sections`, `Tip_Zone`, `Panel_Stations`, `Panel_Fit`), `Solid_Panel`, `Wing_Solid` |
+| [wing_solid.py](../planformcreator2/model/wing_solid.py) | model: constants, `Solid_Message`, typed results (`Solid_Sections`, `Tip_Zone`, `Solid_Stations`, `Solid_Fit`, `Solid_Quality`), `Wing_Solid` |
 | [wing_solid_geometry.py](../planformcreator2/model/wing_solid_geometry.py) | wing independent geometry: `bspline_basis`, `clamped_knots`, `BSpline_Curve`, `BSpline_Surface`, `Plane`, `Airfoil_Solid`, `Station_Placement`, `Edge`, `Face`, `Brep`, `shell_mesh`, `mesh_volume` |
 
 Format-neutral; **not** cached on `Wing` – the exporter builds and caches it (like `Exporter_STL` its `Wing_3d`).
@@ -284,16 +295,17 @@ Two stages, each a method returning `True` if it ended without an `ERROR`:
 | | `_prepare_sections` | degree elevation, gap weights, smooth strak, strak kinks, tip zone |
 | `build()` | `_build_stations` | blend, TE gap, 3D transform, side crossing |
 | | `_fit_span` | least squares, adaptive knots, fold check |
-| | `_build_breps` | skins, TE face, caps, B-rep – Euler, shared edges, planar caps |
+| | `_build_brep` | skins, TE face, caps, B-rep – Euler, shared edges, planar caps |
 | | `_assess_quality` | deviation from PC2's strak, LE radius, LE G1 and G2, parting line, volume (§8.1.3) |
 
-- **State:** `is_pre_checked` (has run), `is_pre_check_ok`, `is_built` (solid exists and can be exported).
+- **State:** `is_pre_checked` (has run), `is_pre_check_ok`, `is_built` (solid exists),
+  `is_exportable` (built and no ERROR in the quality).
 - **Messages:** `pre_check_messages`, `build_messages`, `quality_messages` – `messages` has all.
 - `build()` runs the pre-check if it wasn't done. The first `ERROR` stops a stage. `pre_check()` resets the build.
 - An exception becomes an `EXCEPTION` ERROR – with AE `DEV_MODE` it is re-raised.
 - Typed results are set as a whole; accessing one before its stage raises `RuntimeError`.
-- **Key figures:** `kink_max`, `fit_max_dev`, `fit_max_at`, `le_g1_max`, `le_g2_max`, `parting_z`, `volume`.
-- Access: `panels[i]` (`stations`, `fit`, `brep`), `airfoil_at(s)`, `breps(side, offset_y)`, `mesh(n_u, n_v)`,
+- **Key figures:** `kink_max`, `fit.max_dev`, `le_g1_max`, `le_g2_max`, `parting_z`, `volume`.
+- Access: `stations`, `fit`, `brep`, `airfoil_at(s)`, `brep_of_half(side, offset_y)`, `mesh(n_u, n_v)`,
   `write_step(path, full_wing, fuselage_width)`.
 - Cheap (≈ 0.2–2.5 s per wing) – a parameter change re-runs everything.
 
@@ -310,8 +322,8 @@ Solid_Message    status (OK | INFO | WARNING | ERROR), code (stable, for tests a
 
 The two texts go to different places, so nothing is shown twice (§8.4):
 - **Diagram – what is it and where:** `text` at the section or span position.
-- **Panel – can I go on, if not what can I do:** `help` of the errors, else of the warnings. Equal problems have an
-  equal `help` and appear only once. `help` of an INFO is a tooltip.
+- **Panel – can I go on, if not what can I do:** `help` of the errors, else of the warnings – one short sentence, as the
+  height of the panel is limited. Equal problems have an equal `help` and appear only once. `help` of an INFO is a tooltip.
 
 `OK` is positive feedback, e.g. "tip chord 8.0 mm" in green. Key figures (e.g. the LE radius) are no messages.
 
@@ -326,8 +338,7 @@ The two texts go to different places, so nothing is shown twice (§8.4):
 | `SIDES_CROSS` | build | ERROR | span range |
 | `TIP_FOLD` | build | WARNING – fold beyond the tip plane > `TIP_FOLD_TOL` | span range |
 | `TOPOLOGY` | build | ERROR | – |
-| `ROOT_FOLD` | build | planned – WARNING if a skin crosses the mirror plane (`flat = False`, §7.1) | span range |
-| `STRAK_DEV` | quality | OK, WARNING > `STRAK_DEV_WARN` (0.1 mm) – deviation from PC2's strak | span position |
+| `STRAK_DEV` | quality | OK, WARNING > `STRAK_DEV_WARN` (0.1 mm), ERROR > `STRAK_DEV_MAX` (0.5 mm) – deviation from PC2's strak | span position |
 | `LE_G1` | quality | WARNING > `LE_G1_ANGLE_WARN` | span range |
 | `LE_G2` | quality | WARNING > `LE_CURV_REL_WARN` | span range |
 | `EXCEPTION` | any | ERROR | – |
@@ -365,7 +376,8 @@ Measured and dropped:
 
 Curvature, camber and twist are no problem – stations are planes, the curved outline is fitted like any other curve. Abrupt changes are
 rounded, as the span fit is C2, and the fit ripples beside them (T10: ± 0.65 mm, fading out within about 100 mm on each side).
-`STRAK_DEV` reports it. Such a solid isn't suited for a mold - the real solution is a panel joint at the corner (§7.1).
+`STRAK_DEV` reports it. Above `STRAK_DEV_MAX` (0.5 mm) it isn't a high fidelity solid anymore: it is shown with its deviation, but
+can't be exported – splitting the surface at a corner is out of scope (§1.1).
 
 #### 8.1.4 `Airfoil_Solid` – lightweight Bézier airfoil
 
@@ -424,12 +436,12 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
 | **Export** | file name, directory, `full_wing`, `fuselage` | – |
 
 **Behaviour**
-- **Made for rare users** – a wing is exported maybe once a year: each panel starts with a one line hint (`HINT_...`), a question for
-  the checks, an action for *Solid Wing* and *Export*. The `help` of warnings or errors replaces the hint. Panels open when they are
-  needed: *Solid Wing* after the Pre-Check, *Quality* and *Export* after *Generate*.
+- **Made for rare users** – a wing is exported maybe once a year: an introduction on top tells what the export does and needs
+  (`INTRO`), its link *More...* shows the scope as popup. Panels open when they are needed: *Solid Wing* after the Pre-Check, *Quality* and *Export* after
+  *Generate*.
 - **Enter key:** *Generate* until there is a solid, then *Export*. Opened again, the dialog shows a solid still being valid.
 - **Result of a stage:** one row with the icon of the worst message and a short text ("All checks passed", "Passed with 1
-  warning", "Solid can't be generated", "1 panel, 5 faces, 15 span knots"). Below it what to do (`help`).
+  warning", "Solid can't be generated", "Solid with 5 faces, 15 span knots"). Below it what to do (`help`).
 - **No panel for messages and nothing twice:** what and where is shown in the planform, what to do in the panel (§8.1.2). The UI
   doesn't know individual codes, so a new check needs no UI change.
 - **Parameter change:** `te_gap`, `x_blend`, `smooth_strak` or `flat` gives a new `Wing_Solid` – the 3D solid disappears, Export is
@@ -437,7 +449,7 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
   `fuselage` only affect writing.
 - **Generate** runs synchronously with a wait cursor and a "Generating ..." row. Afterwards the planform is switched off – but not
   after an error, as it shows the location, and not without OpenGL.
-- **Export** is enabled once `is_built`; warnings are allowed.
+- **Export** is enabled if `is_exportable`; warnings are allowed.
 
 **Diagram items**
 - **Planform** – `Item_Planform_Check` with `Solid_Messages_Artist`: airfoil names on a background in the common `style` colors
@@ -455,11 +467,7 @@ Goal: the "happy flow" is short and easy to understand – open, *Generate*, *Ex
   *Quality* (pattern of "Delta to reference planform" in Aero Analysis). The request is kept for the next solids; without a
   solid the item is hidden. Needs no OpenGL.
 
-**Planned**
-- **3D solid** – line toggles (LE / TE, sections, hinge line); color modes *deviation* (fit deviation per station) and *knot
-  lines* (where the fit refined – no seams).
-
-**CAD viewing hint** – tooltip of the hint in *Export*: a rough curvature view in CAD is a matter of the display mesh ("High
+**CAD viewing hint** – in *More...* of the introduction: a rough curvature view in CAD is a matter of the display mesh ("High
 quality"), the exported surface is always the same (§9.3).
 
 ---
@@ -563,29 +571,19 @@ from root to tip, distance of the cut curves to the design reference (PC2's line
 
 ---
 
-## 10. Status and next steps
+## 10. Status
 
-Done: `Wing_Solid` with pre-check, build and panels, `mesh()`, `Step_File`, `Exporter_STEP` with persistence,
+Done: `Wing_Solid` with pre-check and build, `mesh()`, `Step_File`, `Exporter_STEP` with persistence,
 tests, beta test of the STEP files (Rhino, Onshape, Fusion), missing airfoil files (P0), smooth strak (§5.5).
 
 Done UI: export dialog with pre-check, build, messages, planform and 3D item incl. tip view (§8.4).
 
-Next: panel joints at corners of the outline and dihedral kinks (§7.1, §8.1.3). Later: line toggles (§8.4).
-
-Later: hinge-line curve (§7.2).
-
-Open option – **rounded tip**: WingMaker rounds the tip in the **model**, not with a fillet: over the last
-"radius" of span the airfoil heights are scaled by cos φ, the TE moves forward, stations are placed by arc
-angle and the TE thickness closes to a minimum ("half round", e.g. radius 0.25 mm). This fits our station
-based fit (§5.2, §6.2) – no blend surfaces needed. Ask mold builders first whether they want it or sand the
-tip anyway.
+Nothing is planned beyond maintenance (§1.1). An earlier version prepared a split of the span into panels (own stations, fit and
+B-rep each) for dihedral kinks and corners – removed with the fixed scope, as it was never used.
 
 Credits: several checks and ideas come from WingMaker – smooth strak (§5.5), fold-back tolerance
 (SolidCraft "Bad Gap" at 0.16 µm confirms `TIP_FOLD_TOL`), exact cap planes, evenness, missing airfoil files
 (P0), the root fold with dihedral (first station at s ≥ ≈ 2·h·tan(dihedral)).
-
-Validation references: a tester's Fusion STEP – done (§9.4); a WingMaker STEP of VJX – compare with
-OpenCascade (volume, planar cuts in the tip zone, file size, control points).
 
 Open tuning during beta: `SPAN_FIT_TOL`, `H_MIN`, `LE_G1_ANGLE_WARN`, `LE_CURV_REL_WARN`, `TIP_SHEAR_FROM` / `_TO`.
 
@@ -593,9 +591,7 @@ Open tuning during beta: `SPAN_FIT_TOL`, `H_MIN`, `LE_G1_ANGLE_WARN`, `LE_CURV_R
 
 ## 11. Out of scope
 
-`Wing_Solid` delivers the **aerodynamic outer shape** only. In CAD: mold features (parting plane, negative,
-flanges), structure (joiner box, spar, webs), installations (servo pockets, cables), control-surface cut-outs,
-fuselage and fairings.
+See §1.1.
 
 ---
 
@@ -613,7 +609,7 @@ Kept so that dropped approaches aren't tried again.
 | Tip (§6.2) | full PC2 planform, constant gap, flat cap; ramp blended into a shear, `TIP_SHEAR_FROM` 0.1 | gap tapered to the thickness + P3 (thin, fragile tip); `thicken_tip` (thickness plateau, waves near the LE); shear blend from 0.25 (extra TE inflection on T6); shear over the whole wing |
 | LE G2 (§5.4) | required at sections (P5), measured between | adjusting `y₁` at every station (nonlinear in the blend, deviates from PC2's strak) |
 | Strak (O5) | PC2's semantics (blend by relative chord); smooth strak (§5.5) as default – kinks rounded by a closed-form weight correction around each inner section | natural cubic spline weights (overshoot with close sections); smoothing over the whole span (changes the planform-driven part); smoothing spline on a grid (KKT – same result, more complex) – note: a Bézier planform makes the root transition parabolic, which doubles the kink |
-| Dihedral (§7.1) | `flat` default; root = bisector plane otherwise; panel concept | – |
+| Dihedral (§7.1) | `flat` default; root = bisector plane otherwise | split into panels at kinks (out of scope, §1.1) |
 | STEP (§8.2) | AP214, mm only, full wing = two solids, `Step_File` in PC2 `model` | – |
 | CAD differences (§9.3) | export unchanged (degree n × 3, no chordwise knots) | own cubic export / knot insertion – only if a real problem shows up |
 

@@ -19,7 +19,7 @@ def shading_mesh ():
     """Vertices, faces and normals of a wing with a small tip."""
     solid = Wing_Solid (Wing (str (Path (__file__).resolve ().parent / "test_solid" / "small_tip.pc2")))
     assert solid.build ()
-    fit  = solid.panels[0].fit
+    fit  = solid.fit
     u, w = np.linspace (0.0, 1.0, 21), np.linspace (0.0, 1.0, 41)
     return Wing_Solid_Artist_3d._shading_mesh (fit.upper.eval (u, w), fit.lower.eval (u, w),
                                                fit.upper.normals (u, w), -fit.lower.normals (u, w))

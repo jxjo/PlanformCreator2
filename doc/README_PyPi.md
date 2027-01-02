@@ -15,7 +15,7 @@
 * Define the flap hinge line and flap groups
 * Set twist and dihedral at wing sections
 * View the final wing in 3D
-* Export the planform and airfoils for use in CAD, the wing surface as STL, or wing section geometry as CSV
+* Export the planform and airfoils for use in CAD, the wing as a solid (STEP), the wing surface as STL, or wing section geometry as CSV
 
 ### Airfoils and Polars
 

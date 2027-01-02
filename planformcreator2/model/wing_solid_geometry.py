@@ -151,15 +151,6 @@ class BSpline_Surface (NamedTuple):
         return np.einsum ("ai,ijc,bj->abc", Bu, self.cpoints, Bv)
 
 
-    def normal (self, u: float, v: float, h: float = 1e-4) -> np.ndarray:
-        """Not normalized surface normal Su x Sv at (u, v) - by finite differences."""
-        u0, u1 = max (u - h, 0.0), min (u + h, 1.0)
-        v0, v1 = max (v - h, 0.0), min (v + h, 1.0)
-        su = self.eval ([u1], [v])[0, 0] - self.eval ([u0], [v])[0, 0]
-        sv = self.eval ([u], [v1])[0, 0] - self.eval ([u], [v0])[0, 0]
-        return np.cross (su, sv)
-
-
     def normals (self, u, v) -> np.ndarray:
         """Grid of unit surface normals Su x Sv (len(u), len(v), 3) - by the exact derivatives."""
         Bu, Bv   = bspline_basis (self.knots_u, self.degree_u, u), bspline_basis (self.knots_v, self.degree_v, v)
@@ -484,7 +475,7 @@ class Station_Placement (NamedTuple):
     gamma : float                               # local dihedral [rad]
     y     : float                               # physical y of the chord line [mm]
     z     : float                               # physical z of the chord line [mm]
-    stretch : float = 1.0                       # 1 / cos (gamma - panel dihedral) - station plane cuts the panel obliquely (root)
+    stretch : float = 1.0                       # 1 / cos (gamma - dihedral) - station plane cuts the wing obliquely (root)
 
 
     def to_3d (self, points_2d: np.ndarray) -> np.ndarray:
@@ -678,7 +669,7 @@ class Brep:
     def _surface_face (self, name: str, surface: BSpline_Surface, outward: np.ndarray,
                        loop_uv: list[tuple[str, bool]]) -> Face:
         """Face of a surface - same_sense and loop direction from the outward direction."""
-        same_sense = bool (np.dot (surface.normal (0.5, 0.5), outward) > 0.0)
+        same_sense = bool (np.dot (surface.normals ([0.5], [0.5])[0, 0], outward) > 0.0)
         loop = loop_uv if same_sense else self._flipped (loop_uv)
         return Face (name, surface, loop, same_sense)
 
@@ -715,7 +706,7 @@ class Brep:
 
 def shell_mesh (upper: np.ndarray, lower: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
-    Closed triangle mesh of a solid panel from sampled skins.
+    Closed triangle mesh of a solid from sampled skins.
 
     Args:
         upper: (n_u, n_v, 3) points of the upper skin - LE -> TE, root -> tip

@@ -912,12 +912,12 @@ class Wing_Solid_Artist_3d(Artist_3d):
     COLOR_CONTOUR = (0.6, 0.6, 0.6, 0.8)
 
     N_U           = 81                                  # chordwise points per side
-    N_V           = 401                                 # spanwise points per panel
+    N_V           = 401                                 # spanwise points
 
 
     def __init__(self, *args, **kwargs):
         self._show_zebra  = False
-        self._mesh_items  : list[Any] = []              # GLMeshItem of each panel
+        self._mesh_item   : Any = None                  # GLMeshItem of the surface
         super().__init__(*args, **kwargs)
 
 
@@ -930,8 +930,8 @@ class Wing_Solid_Artist_3d(Artist_3d):
     def set_show_zebra(self, value: bool) -> None:
         """Switch the zebra stripes on or off."""
         self._show_zebra = bool(value)
-        for item in self._mesh_items:
-            item.setShader(self._shader)
+        if self._mesh_item is not None:
+            self._mesh_item.setShader(self._shader)
 
 
     @property
@@ -946,29 +946,27 @@ class Wing_Solid_Artist_3d(Artist_3d):
 
     def _plot(self) -> None:
         u = (1.0 - np.cos(np.linspace(0.0, np.pi, self.N_U))) / 2.0        # cosine spacing like Wing_Solid.mesh
-        w = (1.0 - np.cos(np.linspace(0.0, np.pi, self.N_V))) / 2.0
-        self._mesh_items = []
+        v = (1.0 - np.cos(np.linspace(0.0, np.pi, self.N_V))) / 2.0
 
-        for panel in self.wing_solid.panels:
-            upper = panel.fit.upper.eval(u, w)
-            lower = panel.fit.lower.eval(u, w)
-            vertices, faces, normals = self._shading_mesh(upper, lower, panel.fit.upper.normals(u, w),
-                                                          -panel.fit.lower.normals(u, w))
-            mesh_item = gl.GLMeshItem(
-                meshdata=Mesh_Data_Normals(vertexes=vertices, faces=faces.astype(np.int32), normals=normals),
-                smooth=True,
-                shader=self._shader,
-                color=self.COLOR_SURFACE,
-                drawEdges=False,
-                glOptions="opaque",
-            )
-            self._mesh_items.append(mesh_item)
-            self._add_item(mesh_item)
-            self._add_bounds(vertices)
+        fit   = self.wing_solid.fit
+        upper = fit.upper.eval(u, v)
+        lower = fit.lower.eval(u, v)
+        vertices, faces, normals = self._shading_mesh(upper, lower, fit.upper.normals(u, v), -fit.lower.normals(u, v))
 
-            self._add_item(gl.GLLinePlotItem(pos=self._contour_segments(upper, lower), mode="lines",
-                                             color=self.COLOR_CONTOUR, width=1.0, antialias=True,
-                                             glOptions="translucent"))
+        self._mesh_item = gl.GLMeshItem(
+            meshdata=Mesh_Data_Normals(vertexes=vertices, faces=faces.astype(np.int32), normals=normals),
+            smooth=True,
+            shader=self._shader,
+            color=self.COLOR_SURFACE,
+            drawEdges=False,
+            glOptions="opaque",
+        )
+        self._add_item(self._mesh_item)
+        self._add_bounds(vertices)
+
+        self._add_item(gl.GLLinePlotItem(pos=self._contour_segments(upper, lower), mode="lines",
+                                         color=self.COLOR_CONTOUR, width=1.0, antialias=True,
+                                         glOptions="translucent"))
 
         self.set_help_message("Drag to rotate, Scroll to zoom, Ctrl-Drag to pan")
 
